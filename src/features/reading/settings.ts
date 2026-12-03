@@ -145,27 +145,31 @@ function validRange(clef: Clef, v: unknown, fallback: PitchRange): PitchRange {
   return { ...fallback }
 }
 
+/** Réglages depuis une valeur brute (JSON relu) ; tolérant : tout champ absent ou invalide → défaut. */
+export function parseSettings(raw: unknown): ReadingSettings {
+  const s = cloneDefaults()
+  if (!raw || typeof raw !== 'object') return s
+  const o = raw as Record<string, unknown>
+  // L'ancien format stockait `clef` ; le nouveau `clefMode`.
+  const mode = isClefMode(o.clefMode) ? o.clefMode : o.clef
+  if (isClefMode(mode)) s.clefMode = mode
+  const ranges = (o.ranges ?? {}) as Record<string, unknown>
+  s.ranges.treble = validRange('treble', ranges.treble, s.ranges.treble)
+  s.ranges.bass = validRange('bass', ranges.bass, s.ranges.bass)
+  const leap = o.maxLeap === 'free' ? Infinity : o.maxLeap
+  if (isLeap(leap)) s.maxLeap = leap
+  const dur = o.duration === 'free' ? Infinity : o.duration
+  if (isDuration(dur)) s.duration = dur
+  return s
+}
+
 /** Derniers réglages ; tolérant (absent, corrompu, ancien format) → défauts champ par champ. */
 export function loadSettings(): ReadingSettings {
-  const s = cloneDefaults()
   try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null')
-    if (!raw || typeof raw !== 'object') return s
-    const o = raw as Record<string, unknown>
-    // L'ancien format stockait `clef` ; le nouveau `clefMode`.
-    const mode = isClefMode(o.clefMode) ? o.clefMode : o.clef
-    if (isClefMode(mode)) s.clefMode = mode
-    const ranges = (o.ranges ?? {}) as Record<string, unknown>
-    s.ranges.treble = validRange('treble', ranges.treble, s.ranges.treble)
-    s.ranges.bass = validRange('bass', ranges.bass, s.ranges.bass)
-    const leap = o.maxLeap === 'free' ? Infinity : o.maxLeap
-    if (isLeap(leap)) s.maxLeap = leap
-    const dur = o.duration === 'free' ? Infinity : o.duration
-    if (isDuration(dur)) s.duration = dur
+    return parseSettings(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null'))
   } catch {
-    /* stockage illisible ou corrompu : défauts */
+    return cloneDefaults() // stockage illisible ou corrompu
   }
-  return s
 }
 
 /** Forme stockable : JSON ne sait pas stocker Infinity, on écrit 'free'. */

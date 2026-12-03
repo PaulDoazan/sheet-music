@@ -2,6 +2,15 @@
 import { scoresApi } from '@/features/editor/scoresApi'
 import { readRecords, writeRecords } from '@/features/reading/bestScores'
 import { loadSettings, saveSettings, serializeSettings } from '@/features/reading/settings'
+import {
+  activeProfile,
+  loadProfiles,
+  mergeProfiles,
+  parseProfiles,
+  saveProfiles,
+  serializeProfiles,
+  updateActiveSettings,
+} from '@/features/reading/profiles'
 import type { Score } from '@/music/model'
 
 const THEME_KEY = 'sheet-music:theme'
@@ -13,6 +22,8 @@ export interface ExportFile {
   scores: Score[]
   records: Record<string, number>
   settings: unknown
+  /** Profils de réglages de lecture (absent des fichiers plus anciens). */
+  profiles?: unknown
   theme?: string
 }
 
@@ -38,6 +49,7 @@ export async function buildExport(): Promise<ExportFile> {
     scores,
     records: readRecords(),
     settings: serializeSettings(s),
+    profiles: serializeProfiles(loadProfiles()),
   }
   const theme = readTheme()
   if (theme) file.theme = theme
@@ -84,6 +96,7 @@ export function parseImport(text: string): { ok: true; file: ExportFile } | { ok
       }),
       records,
       settings: raw.settings ?? null,
+      profiles: raw.profiles ?? undefined,
       theme: raw.theme === 'light' || raw.theme === 'dark' ? raw.theme : undefined,
     },
   }
@@ -101,14 +114,22 @@ export async function applyImport(f: ExportFile): Promise<void> {
   const merged = readRecords()
   for (const [k, v] of Object.entries(f.records)) merged[k] = Math.max(merged[k] ?? 0, v)
   writeRecords(merged)
-  if (isObject(f.settings)) {
-    // loadSettings est tolérant : on y dépose la valeur brute, puis on la normalise
+  const imported = parseProfiles(f.profiles)
+  if (imported) {
+    const store = mergeProfiles(loadProfiles(), imported)
+    saveProfiles(store)
+    saveSettings(activeProfile(store).settings)
+  } else if (isObject(f.settings)) {
+    // fichier sans profils : ses réglages vont dans le profil actif
+    // (loadSettings est tolérant : on y dépose la valeur brute, puis on la normalise)
     try {
       localStorage.setItem('sheet-music:last-settings', JSON.stringify(f.settings))
     } catch {
       /* stockage indisponible : on ignore */
     }
-    saveSettings(loadSettings())
+    const settings = loadSettings()
+    saveSettings(settings)
+    saveProfiles(updateActiveSettings(loadProfiles(), settings))
   }
   if (f.theme) {
     try {

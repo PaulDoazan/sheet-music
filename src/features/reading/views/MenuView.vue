@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { mdiArrowLeft, mdiPlay, mdiTune } from '@mdi/js'
+import { mdiArrowLeft, mdiPencilOutline, mdiPlay, mdiPlus, mdiTune } from '@mdi/js'
 import { parsePitch, type Clef, type Score } from '@/music/model'
 import StaffView from '@/music/render/StaffView.vue'
 import BrandMark from '@/components/BrandMark.vue'
@@ -12,7 +12,6 @@ import {
   CLEF_MODES,
   durationWords,
   isTimed,
-  loadSettings,
   saveSettings,
   settingsFromQuery,
   settingsToQuery,
@@ -22,11 +21,41 @@ import {
 } from '../settings'
 import { getBestScore } from '../bestScores'
 import RangeDialog from '../components/RangeDialog.vue'
+import ProfileDialog from '../components/ProfileDialog.vue'
+import {
+  activeProfile,
+  addProfile,
+  copySettings,
+  loadProfiles,
+  MAX_PROFILES,
+  removeProfile,
+  renameProfile,
+  saveProfiles,
+  selectProfile,
+  updateActiveSettings,
+  type ProfileStore,
+} from '../profiles'
 
 const route = useRoute()
 const router = useRouter()
 
-const settings = ref(settingsFromQuery(route.query, loadSettings()))
+// Profils : les réglages courants sont ceux du profil actif, enregistrés à chaque changement
+const profiles = ref<ProfileStore>(loadProfiles())
+const current = computed(() => activeProfile(profiles.value))
+const settings = ref(settingsFromQuery(route.query, current.value.settings))
+function setProfiles(next: ProfileStore) {
+  profiles.value = next
+  saveProfiles(next)
+}
+function switchTo(next: ProfileStore) {
+  setProfiles(next)
+  settings.value = copySettings(activeProfile(next).settings)
+}
+const onSelectProfile = (id: string) => id !== current.value.id && switchTo(selectProfile(profiles.value, id))
+const onAddProfile = () => switchTo(addProfile(profiles.value, settings.value))
+const onRenameProfile = (name: string) => setProfiles(renameProfile(profiles.value, current.value.id, name))
+const onRemoveProfile = () => switchTo(removeProfile(profiles.value, current.value.id))
+const profileOpen = ref(false)
 const timed = computed(() => isTimed(settings.value))
 const lead = computed(() =>
   timed.value ? `${durationWords(settings.value.duration)} pour en nommer un maximum.` : 'Sans limite de temps : à ton rythme, sans record.',
@@ -46,6 +75,7 @@ watch(
   settings,
   () => {
     saveSettings(settings.value)
+    setProfiles(updateActiveSettings(profiles.value, settings.value))
     const q = settingsToQuery(settings.value)
     if (!sameQuery(route.query, q)) router.replace({ query: q })
   },
@@ -123,6 +153,36 @@ function play() {
       </div>
 
       <form class="settings card" @submit.prevent="play">
+        <div class="profiles-row">
+          <span class="kicker">Profil</span>
+          <div class="profiles" role="radiogroup" aria-label="Profil de réglages">
+            <button
+              v-for="p in profiles.profiles"
+              :key="p.id"
+              class="profile-chip"
+              :class="{ active: p.id === current.id }"
+              type="button"
+              role="radio"
+              :aria-checked="p.id === current.id"
+              @click="onSelectProfile(p.id)"
+            >
+              {{ p.name }}
+            </button>
+          </div>
+          <button class="bos-btn small round icon" type="button" :aria-label="`Renommer ou supprimer « ${current.name} »`" @click="profileOpen = true">
+            <v-icon :icon="mdiPencilOutline" size="18" />
+          </button>
+          <button
+            class="bos-btn small round icon"
+            type="button"
+            aria-label="Nouveau profil (copie des réglages actuels)"
+            :disabled="profiles.profiles.length >= MAX_PROFILES"
+            @click="onAddProfile"
+          >
+            <v-icon :icon="mdiPlus" size="18" />
+          </button>
+        </div>
+
         <fieldset>
           <legend class="kicker">Clé</legend>
           <div class="clefs">
@@ -155,6 +215,13 @@ function play() {
     </main>
 
     <RangeDialog v-model="rangeOpen" :settings="settings" @apply="applyRange" />
+    <ProfileDialog
+      v-model="profileOpen"
+      :name="current.name"
+      :can-delete="profiles.profiles.length > 1"
+      @rename="onRenameProfile"
+      @remove="onRemoveProfile"
+    />
   </div>
 </template>
 
@@ -186,6 +253,23 @@ legend { margin-bottom: 8px; }
 .clef-card.active { border-color: var(--ink); box-shadow: 0 3px 0 var(--ink); background: var(--card); }
 .clef-card.active span { color: var(--accent); }
 .mini { width: 100%; height: 64px; pointer-events: none; }
+
+.profiles-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.profiles {
+  flex: 1; min-width: 0; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none;
+  padding: 2px 2px 5px; margin-bottom: -3px;
+}
+.profiles::-webkit-scrollbar { display: none; }
+.profile-chip {
+  flex: none; max-width: 14ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  min-height: 34px; padding: 0 12px; border-radius: 999px; cursor: pointer;
+  border: 2px solid var(--line); background: var(--paper); color: var(--ink);
+  font: inherit; font-weight: 700; font-size: 0.88rem;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.profile-chip:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.profile-chip.active { border-color: var(--ink); box-shadow: 0 3px 0 var(--ink); background: var(--card); color: var(--accent); }
+.bos-btn.icon { width: 36px; min-height: 36px; flex: none; }
 
 .notes-row { display: flex; align-items: center; gap: 10px; }
 .summary { flex: 1; min-width: 0; font-weight: 600; font-size: 0.92rem; }
