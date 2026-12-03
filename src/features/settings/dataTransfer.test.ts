@@ -3,6 +3,7 @@ import { createScore } from '@/features/editor/templates'
 import { scoresApi } from '@/features/editor/scoresApi'
 import { readRecords, writeRecords } from '@/features/reading/bestScores'
 import { DEFAULT_SETTINGS, loadSettings, saveSettings } from '@/features/reading/settings'
+import { activeProfile, addProfile, loadProfiles, renameProfile, saveProfiles } from '@/features/reading/profiles'
 import { applyImport, buildExport, exportFileName, importSummary, parseImport, type ExportFile } from './dataTransfer'
 
 function file(over: Partial<ExportFile> = {}): ExportFile {
@@ -33,6 +34,32 @@ describe('dataTransfer', () => {
     expect((await scoresApi.get(b.id)).title).toBe('Air')
     expect(readRecords()).toEqual({ k: 10 })
     expect(loadSettings()).toEqual(settings)
+  })
+
+  it('profils : aller-retour, fusion par nom et profil actif', async () => {
+    const bass = { ...DEFAULT_SETTINGS, clefMode: 'bass' as const, duration: Infinity }
+    const mine = addProfile(loadProfiles(), bass) // Profil 1 (défauts) + Profil 2 (Fa), actif
+    saveProfiles(renameProfile(mine, mine.activeId, 'Fa grave'))
+    const text = JSON.stringify(await buildExport())
+
+    localStorage.clear()
+    const fresh = loadProfiles()
+    saveProfiles(renameProfile(fresh, fresh.activeId, 'Autre')) // profil local distinct
+    const r = parseImport(text)
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    await applyImport(r.file)
+    const s = loadProfiles()
+    expect(s.profiles.map((p) => p.name).sort()).toEqual(['Autre', 'Fa grave', 'Profil 1'])
+    expect(activeProfile(s)).toMatchObject({ name: 'Fa grave', settings: bass })
+    expect(loadSettings()).toEqual(bass)
+  })
+
+  it('ancien fichier sans profils : ses réglages vont dans le profil actif', async () => {
+    const bass = { ...DEFAULT_SETTINGS, clefMode: 'bass' as const }
+    await applyImport(file({ settings: { ...bass } }))
+    expect(activeProfile(loadProfiles()).settings).toEqual(bass)
+    expect(loadSettings()).toEqual(bass)
   })
 
   it("export : une entrée d'index orpheline n'empêche pas d'exporter les autres", async () => {
