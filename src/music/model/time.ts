@@ -13,6 +13,11 @@ export function measureBeats([num, den]: [number, number]): number {
   return (num * 4) / den
 }
 
+/** Temps dont la note fait avancer la mesure : 0 pour une note d'accord (elle sonne avec la précédente). */
+export function advanceBeats(n: Pick<Note, 'duration' | 'dots' | 'chord'>): number {
+  return n.chord ? 0 : noteBeats(n)
+}
+
 const EPS = 1e-6
 
 /** Plus grande valeur (éventuellement pointée) qui tient dans `room` temps, ou null. */
@@ -32,15 +37,17 @@ export function fitDuration(
 export function noteStarts(notes: Note[]): number[] {
   const out: number[] = []
   let t = 0
+  let last = 0
   for (const n of notes) {
-    out.push(t)
-    t += noteBeats(n)
+    if (!n.chord) last = t
+    out.push(last)
+    t += advanceBeats(n)
   }
   return out
 }
 
 export function totalBeats(notes: Note[]): number {
-  return notes.reduce((t, n) => t + noteBeats(n), 0)
+  return notes.reduce((t, n) => t + advanceBeats(n), 0)
 }
 
 /** Répartit les notes par mesure (une note appartient à la mesure où elle commence). */
@@ -48,10 +55,10 @@ export function splitMeasures(notes: Note[], perMeasure: number): Note[][] {
   const out: Note[][] = []
   let t = 0
   for (const n of notes) {
-    const m = Math.floor(t / perMeasure + EPS)
+    const m = n.chord && out.length ? out.length - 1 : Math.floor(t / perMeasure + EPS)
     while (out.length <= m) out.push([])
     out[m].push(n)
-    t += noteBeats(n)
+    t += advanceBeats(n)
   }
   return out
 }

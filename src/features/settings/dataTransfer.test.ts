@@ -14,8 +14,8 @@ describe('dataTransfer', () => {
   beforeEach(() => localStorage.clear())
 
   it('aller-retour : partitions, records, réglages', async () => {
-    const a = await scoresApi.save(createScore('satb', 'Ave'))
-    const b = await scoresApi.save(createScore('melody', 'Air'))
+    const a = await scoresApi.save(createScore('piano', 'Ave'))
+    const b = await scoresApi.save(createScore('standard', 'Air'))
     writeRecords({ k: 10 })
     const settings = { ...DEFAULT_SETTINGS, clefMode: 'both' as const, maxLeap: Infinity }
     saveSettings(settings)
@@ -30,7 +30,7 @@ describe('dataTransfer', () => {
     await applyImport(r.file)
 
     expect(ids(await scoresApi.list())).toEqual(before)
-    expect((await scoresApi.get(a.id)).staves).toHaveLength(4)
+    expect((await scoresApi.get(a.id)).staves).toHaveLength(2)
     expect((await scoresApi.get(b.id)).title).toBe('Air')
     expect(readRecords()).toEqual({ k: 10 })
     expect(loadSettings()).toEqual(settings)
@@ -63,25 +63,25 @@ describe('dataTransfer', () => {
   })
 
   it("export : une entrée d'index orpheline n'empêche pas d'exporter les autres", async () => {
-    await scoresApi.save({ ...createScore('melody', 'A'), id: 'a' })
-    await scoresApi.save({ ...createScore('melody', 'B'), id: 'b' })
+    await scoresApi.save({ ...createScore('standard', 'A'), id: 'a' })
+    await scoresApi.save({ ...createScore('standard', 'B'), id: 'b' })
     localStorage.removeItem('sheet-music:score:b')
     const f = await buildExport()
     expect(f.scores.map((s) => s.id)).toEqual(['a'])
   })
 
   it('fusion : une partition de même id est remplacée, les autres restent', async () => {
-    const local = { ...createScore('melody', 'Local'), id: 'a' }
+    const local = { ...createScore('standard', 'Local'), id: 'a' }
     await scoresApi.save(local)
-    await scoresApi.save({ ...createScore('melody', 'B'), id: 'b' })
-    await applyImport(file({ scores: [{ ...createScore('melody', 'Importé'), id: 'a', updatedAt: 5 }] }))
+    await scoresApi.save({ ...createScore('standard', 'B'), id: 'b' })
+    await applyImport(file({ scores: [{ ...createScore('standard', 'Importé'), id: 'a', updatedAt: 5 }] }))
     expect((await scoresApi.get('a')).title).toBe('Importé')
     expect((await scoresApi.get('b')).title).toBe('B')
     expect((await scoresApi.list()).find((s) => s.id === 'a')?.updatedAt).toBe(5)
   })
 
   it("import : un updatedAt non numérique est retiré, l'index garde une date valide", async () => {
-    const base = createScore('melody', 'X')
+    const base = createScore('standard', 'X')
     const r = parseImport(
       JSON.stringify(
         file({
@@ -113,7 +113,7 @@ describe('dataTransfer', () => {
   })
 
   it('rejette un fichier invalide sans rien écrire', async () => {
-    const good = createScore('melody', 'X')
+    const good = createScore('standard', 'X')
     const bad = [
       'nope',
       '{"foo":1}',
@@ -129,8 +129,8 @@ describe('dataTransfer', () => {
   })
 
   it('importSummary', () => {
-    expect(importSummary(file({ scores: [createScore('melody', 'a'), createScore('melody', 'b')], records: { a: 1, b: 2, c: 3 } }))).toBe('2 partitions, 3 records')
-    expect(importSummary(file({ scores: [createScore('melody', 'a')], records: { a: 1 } }))).toBe('1 partition, 1 record')
+    expect(importSummary(file({ scores: [createScore('standard', 'a'), createScore('standard', 'b')], records: { a: 1, b: 2, c: 3 } }))).toBe('2 partitions, 3 records')
+    expect(importSummary(file({ scores: [createScore('standard', 'a')], records: { a: 1 } }))).toBe('1 partition, 1 record')
   })
 
   it('exportFileName', () => {

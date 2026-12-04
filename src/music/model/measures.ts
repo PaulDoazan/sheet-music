@@ -1,4 +1,4 @@
-import { measureBeats, noteBeats, splitMeasures } from './time'
+import { advanceBeats, measureBeats, noteStarts, splitMeasures } from './time'
 import type { Note, Score } from './types'
 
 /** Mesures par ligne de la page de l'éditeur. */
@@ -7,7 +7,7 @@ export const LINE_MEASURES = 4
 export type FillState = 'empty' | 'points' | 'full' | 'under' | 'over'
 
 export function measureFill(m: Note[], perMeasure: number): { used: number; state: FillState } {
-  const used = m.reduce((t, n) => t + noteBeats(n), 0)
+  const used = m.reduce((t, n) => t + advanceBeats(n), 0)
   if (m.length === 0) return { used, state: 'empty' }
   if (m.some((n) => n.point)) return { used, state: 'points' }
   const d = used - perMeasure
@@ -45,13 +45,43 @@ export function timeline(s: Score): { staff: number; note: Note; start: number }
   s.staves.forEach((st, si) =>
     st.voices.forEach((v) =>
       (v.measures ?? []).forEach((m, mi) => {
-        let t = mi * pm
-        for (const note of m) {
-          out.push({ staff: si, note, start: t })
-          t += noteBeats(note)
-        }
+        const starts = noteStarts(m)
+        m.forEach((note, k) => out.push({ staff: si, note, start: mi * pm + starts[k] }))
       }),
     ),
   )
   return out
+}
+
+/** Groupes d'accord d'une mesure : [début, fin) en indices ; une note seule forme un groupe d'un élément. */
+export function chordGroups(m: Note[]): [number, number][] {
+  const out: [number, number][] = []
+  m.forEach((n, i) => {
+    if (n.chord && out.length) out[out.length - 1][1] = i + 1
+    else out.push([i, i + 1])
+  })
+  return out
+}
+
+/**
+ * Remet une mesure d'aplomb : retire le drapeau d'accord là où il n'a pas de sens
+ * (1re note, silence, après un silence) et aligne durée / point / pointé de chaque note d'accord sur sa tête.
+ */
+export function normalizeChords(m: Note[]): void {
+  m.forEach((n, i) => {
+    if (!n.chord) return
+    const prev = m[i - 1]
+    if (!prev || !n.pitch || !prev.pitch) {
+      delete n.chord
+      return
+    }
+    let head = i - 1
+    while (head > 0 && m[head].chord) head--
+    const h = m[head]
+    n.duration = h.duration
+    if (h.dots) n.dots = h.dots
+    else delete n.dots
+    if (h.point) n.point = true
+    else delete n.point
+  })
 }
