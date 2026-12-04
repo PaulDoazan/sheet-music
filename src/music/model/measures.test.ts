@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { LINE_MEASURES, measureFill, migrateScore, timeline } from './measures'
+import { chordGroups, LINE_MEASURES, measureFill, migrateScore, normalizeChords, timeline } from './measures'
 import type { Note, Score } from './types'
 
 let k = 0
@@ -47,5 +47,44 @@ describe('measures', () => {
     const t = timeline(s)
     expect(t.find((e) => e.note === over[4])!.start).toBe(4)
     expect(t.find((e) => e.note === second)!.start).toBe(4)
+  })
+})
+
+describe('accords', () => {
+  it('une note d’accord ne fait pas avancer le temps', () => {
+    expect(measureFill([q({ duration: 'h' }), q({ duration: 'h', chord: true }), q({ duration: 'h' })], 4).state).toBe('full')
+    const s = base()
+    const a = q({ duration: 'h' })
+    const b = q({ duration: 'h', chord: true })
+    const c = q()
+    s.staves[0].voices[0].measures = [[a, b, c]]
+    expect(timeline(s).map((e) => [e.note.id, e.start])).toEqual([
+      [a.id, 0],
+      [b.id, 0],
+      [c.id, 2],
+    ])
+  })
+  it('chordGroups', () => {
+    expect(chordGroups([q(), q({ chord: true }), q({ chord: true }), q()])).toEqual([
+      [0, 3],
+      [3, 4],
+    ])
+  })
+  it('normalizeChords : drapeaux impossibles retirés, durée alignée sur la tête', () => {
+    const m = [
+      q({ chord: true }),
+      q({ duration: 'h', dots: 1 }),
+      q({ duration: '8', chord: true }),
+      q({ pitch: null }),
+      q({ chord: true }),
+    ]
+    normalizeChords(m)
+    expect(m.map((n) => [n.chord ?? false, n.duration, n.dots ?? 0])).toEqual([
+      [false, 'q', 0],
+      [false, 'h', 1],
+      [true, 'h', 1],
+      [false, 'q', 0],
+      [false, 'q', 0],
+    ])
   })
 })

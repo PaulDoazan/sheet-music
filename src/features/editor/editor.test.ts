@@ -2,14 +2,32 @@ import { describe, expect, it } from 'vitest'
 import { ref } from 'vue'
 import { parsePitch, pitchToVexKey } from '@/music/model'
 import { createScore } from './templates'
-import { createScoreEditor, nearestIndex } from './editor'
+import { createScoreEditor, MAX_STAVES, nearestIndex } from './editor'
 
-function setup(t: Parameters<typeof createScore>[0] = 'satb') {
-  const score = ref(createScore(t))
+/** Chœur à 4 voix (S, A, T octavié, B) : construit à la main depuis le modèle Standard. */
+function choir() {
+  const s = createScore('standard')
+  const one = s.staves[0]
+  const staff = (name: string, clef: 'treble' | 'bass', octave?: -1) => ({
+    ...one,
+    id: `s-${name}`,
+    name,
+    clef,
+    ...(octave ? { clefOctave: octave } : {}),
+    voices: [{ id: `v-${name}`, notes: [], measures: [[], [], [], []] }],
+  })
+  s.staves = [staff('Soprano', 'treble'), staff('Alto', 'treble'), staff('Ténor', 'treble', -1), staff('Basse', 'bass')]
+  return s
+}
+
+function setup(t: Parameters<typeof createScore>[0] | 'satb' = 'satb') {
+  const score = ref(t === 'satb' ? choir() : createScore(t))
   const ed = createScoreEditor(score)
   const m = (si = 0) => score.value.staves[si].voices[0].measures!
   const desc = (si = 0) =>
-    m(si).map((ms) => ms.map((n) => (n.pitch ? pitchToVexKey(n.pitch) : 'r') + (n.point ? '•' : n.duration + (n.dots ? '.' : ''))))
+    m(si).map((ms) =>
+      ms.map((n) => (n.chord ? '+' : '') + (n.pitch ? pitchToVexKey(n.pitch) : 'r') + (n.point ? '•' : n.duration + (n.dots ? '.' : ''))),
+    )
   return { score, ed, m, desc }
 }
 
@@ -271,5 +289,110 @@ describe('éditeur v3 : annuler sur une partition v2', () => {
     ed.undo()
     expect('keySignature' in score.value).toBe(false)
     expect('lineWidths' in score.value).toBe(false)
+  })
+})
+
+describe('accords et glisser', () => {
+  function chord() {
+    const t = setup('standard')
+    const c = t.ed.placePoint(0, 0, 0, parsePitch('C5'))
+    const e = t.ed.placePoint(0, 0, 1, parsePitch('E5'))
+    const g = t.ed.placePoint(0, 0, 2, parsePitch('G5'))
+    return { ...t, c, e, g }
+  }
+  it('aimanter une note sur une autre forme un accord, avec la durée de la tête', () => {
+    const { ed, desc, c, e } = chord()
+    ed.tapElement(c.id)
+    ed.setDuration('h')
+    ed.moveNote(e.id, { staff: 0, measure: 0, pitch: parsePitch('E5'), chordWith: c.id })
+    expect(desc()[0]).toEqual(['c/5h', '+e/5h', 'g/5•'])
+    expect(ed.selectedIds.value).toEqual([e.id])
+  })
+  it('le rythme s’applique à tout l’accord, puis passe au groupe suivant', () => {
+    const { ed, desc, c, e, g } = chord()
+    ed.moveNote(e.id, { staff: 0, measure: 0, pitch: parsePitch('E5'), chordWith: c.id })
+    ed.tapElement(e.id)
+    ed.setDuration('h')
+    expect(desc()[0]).toEqual(['c/5h', '+e/5h', 'g/5•'])
+    expect(ed.selectedIds.value).toEqual([g.id])
+  })
+  it('décrocher une note d’accord (glisser en x) en fait une note seule', () => {
+    const { ed, desc, c, e, g } = chord()
+    ed.moveNote(e.id, { staff: 0, measure: 0, pitch: parsePitch('E5'), chordWith: c.id })
+    ed.moveNote(e.id, { staff: 0, measure: 0, pitch: parsePitch('F5'), beforeId: null })
+    expect(desc()[0]).toEqual(['c/5•', 'g/5•', 'f/5•'])
+    // déplacer la tête : la note suivante de l’accord devient la tête
+    ed.moveNote(g.id, { staff: 0, measure: 0, pitch: parsePitch('G5'), chordWith: c.id })
+    ed.moveNote(c.id, { staff: 0, measure: 1, pitch: parsePitch('C5'), beforeId: null })
+    expect(desc()[0]).toEqual(['g/5•', 'f/5•'])
+    expect(desc()[1]).toEqual(['c/5•'])
+  })
+  it('glisser sans rien changer n’entre pas dans l’historique', () => {
+    const { ed, c, e } = chord()
+    ed.undo()
+    ed.redo()
+    const undoBefore = ed.canUndo.value
+    ed.moveNote(c.id, { staff: 0, measure: 0, pitch: parsePitch('C5'), beforeId: e.id })
+    expect(ed.canUndo.value).toBe(undoBefore)
+    ed.moveNote(c.id, { staff: 0, measure: 0, pitch: parsePitch('D5'), beforeId: e.id })
+    ed.undo()
+    expect(ed.locate(c.id)!.note.pitch).toEqual(parsePitch('C5'))
+  })
+  it('jamais inséré au milieu d’un accord ; un silence ne s’aimante pas', () => {
+    const { ed, desc, c, e, g } = chord()
+    ed.moveNote(e.id, { staff: 0, measure: 0, pitch: parsePitch('E5'), chordWith: c.id })
+    ed.moveNote(g.id, { staff: 0, measure: 0, pitch: parsePitch('G5'), beforeId: e.id })
+    expect(desc()[0]).toEqual(['c/5•', '+e/5•', 'g/5•'])
+    ed.tapElement(g.id)
+    ed.toRest()
+    ed.moveNote(g.id, { staff: 0, measure: 0, pitch: null, chordWith: c.id })
+    expect(desc()[0]).toEqual(['c/5•', '+e/5•', 'rq'])
+  })
+  it('silence sur un accord : un seul silence reste', () => {
+    const { ed, desc, c, e } = chord()
+    ed.moveNote(e.id, { staff: 0, measure: 0, pitch: parsePitch('E5'), chordWith: c.id })
+    ed.tapElement(e.id)
+    ed.toRest()
+    expect(desc()[0]).toEqual(['rq', 'g/5•'])
+  })
+  it('supprimer la tête : la note suivante garde l’accord vivant', () => {
+    const { ed, desc, c, e, g } = chord()
+    ed.moveNote(e.id, { staff: 0, measure: 0, pitch: parsePitch('E5'), chordWith: c.id })
+    ed.moveNote(g.id, { staff: 0, measure: 0, pitch: parsePitch('G5'), chordWith: c.id })
+    ed.tapElement(c.id)
+    ed.removeSelected()
+    expect(desc()[0]).toEqual(['e/5•', '+g/5•'])
+  })
+  it('saisie au clavier après un accord : après tout l’accord', () => {
+    const { ed, desc, c, e } = chord()
+    ed.moveNote(e.id, { staff: 0, measure: 0, pitch: parsePitch('E5'), chordWith: c.id })
+    ed.tapElement(c.id)
+    ed.insertPointAfterSelection('A')
+    expect(desc()[0]).toEqual(['c/5•', '+e/5•', 'a/4•', 'g/5•'])
+  })
+})
+
+describe('voix', () => {
+  it('ajouter une voix : portée vide de la bonne longueur, nommée, annulable', () => {
+    const { score, ed } = setup('standard')
+    ed.addLine()
+    ed.addStaff()
+    expect(score.value.staves.map((s) => s.name)).toEqual(['Voix 1', 'Voix 2'])
+    expect(score.value.staves[1].voices[0].measures).toHaveLength(8)
+    expect(score.value.staves[1].program).toBe(score.value.staves[0].program)
+    ed.undo()
+    expect(score.value.staves).toHaveLength(1)
+  })
+  it('limite, clé, suppression (jamais la dernière)', () => {
+    const { score, ed } = setup('standard')
+    for (let i = 0; i < 10; i++) ed.addStaff()
+    expect(score.value.staves).toHaveLength(MAX_STAVES)
+    ed.setStaffClef(1, 'bass')
+    expect(score.value.staves[1].clef).toBe('bass')
+    const n = ed.placePoint(1, 0, 0, parsePitch('C3'))
+    for (let i = MAX_STAVES - 1; i >= 1; i--) ed.removeStaff(i)
+    ed.removeStaff(0)
+    expect(score.value.staves).toHaveLength(1)
+    expect(ed.selectedIds.value).not.toContain(n.id)
   })
 })

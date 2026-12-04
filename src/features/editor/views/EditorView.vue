@@ -13,6 +13,10 @@ import {
   mdiVolumeHigh,
   mdiVolumeOff,
   mdiHeadphones,
+  mdiDeleteOutline,
+  mdiMagnifyMinusOutline,
+  mdiMagnifyPlusOutline,
+  mdiClose,
 } from '@mdi/js'
 import { KEY_OPTIONS, measureBeats, migrateScore, noteBeats, STEPS, timeline, type Pitch, type Score, type Step } from '@/music/model'
 import PageView from '@/music/render/PageView.vue'
@@ -22,7 +26,7 @@ import RotateHint from '@/components/RotateHint.vue'
 import { createPlayer } from '@/music/audio/player'
 import { downloadMidi } from '@/music/midi/exportMidi'
 import EditorToolbar from '../components/EditorToolbar.vue'
-import { createScoreEditor } from '../editor'
+import { createScoreEditor, MAX_STAVES, type MoveTarget } from '../editor'
 import { useSaveScore, useScore } from '../queries'
 
 /** Copie profonde (structuredClone refuse les proxys réactifs). */
@@ -155,6 +159,51 @@ function edit<T>(fn: () => T): T {
 function onPlace(staff: number, measure: number, index: number, pitch: Pitch) {
   edit(() => editor.placePoint(staff, measure, index, pitch))
 }
+function onMoveNote(id: string, to: MoveTarget) {
+  edit(() => editor.moveNote(id, to))
+}
+
+// --- Voix (portées) et zoom ---------------------------------------------------------------------
+/** Portée zoomée (affichée seule), ou null. */
+const focusStaff = ref<number | null>(null)
+const ZOOMS = [1, 1.5, 2, 2.5, 3]
+const zoom = ref(1)
+function toggleFocus(i: number) {
+  if (focusStaff.value === i) return exitFocus()
+  focusStaff.value = i
+  if (zoom.value === 1) zoom.value = window.innerWidth < 700 ? 2 : 1.5
+}
+function exitFocus() {
+  focusStaff.value = null
+  zoom.value = 1
+}
+function stepZoom(d: 1 | -1) {
+  const k = ZOOMS.indexOf(zoom.value) + d
+  zoom.value = ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, k))]
+}
+// la sélection passe sur une autre portée (flèches) : le zoom la suit
+watch(
+  () => editor.primary.value?.staff,
+  (st) => {
+    if (st != null && focusStaff.value != null && st !== focusStaff.value) focusStaff.value = st
+  },
+)
+function addStaff() {
+  edit(() => editor.addStaff())
+  // la nouvelle voix : on la montre seule si on était en zoom
+  if (focusStaff.value != null) focusStaff.value = score.value.staves.length - 1
+}
+function removeStaff(i: number) {
+  const st = score.value.staves[i]
+  const hasContent = (st.voices[0].measures ?? []).some((m) => m.length > 0)
+  if (hasContent && !window.confirm(`Supprimer la voix « ${st.name ?? i + 1} » et ses notes ?`)) return
+  edit(() => editor.removeStaff(i))
+  muted.value = []
+  solo.value = null
+  if (focusStaff.value != null) focusStaff.value = Math.min(focusStaff.value, score.value.staves.length - 1)
+}
+const focusName = computed(() => (focusStaff.value != null ? (score.value.staves[focusStaff.value]?.name ?? `Voix ${focusStaff.value + 1}`) : ''))
+
 function onRemoveLine(line: number) {
   const from = line * 4
   const hasContent = score.value.staves.some((st) =>
@@ -188,7 +237,7 @@ function onKey(e: KeyboardEvent) {
   else if (k === 'ArrowUp') edit(() => editor.transpose(e.shiftKey ? 7 : 1))
   else if (k === 'ArrowDown') edit(() => editor.transpose(e.shiftKey ? -7 : -1))
   else if (k === 'Backspace' || k === 'Delete') edit(() => editor.removeSelected())
-  else if (k === 'Escape') editor.clearSelection()
+  else if (k === 'Escape') focusStaff.value != null && !editor.selectedIds.value.length ? exitFocus() : editor.clearSelection()
   else if (k === 'r' || k === 'R') edit(() => editor.toRest())
   else if (/^[a-g1-7]$/i.test(k) && !(DURATION_KEYS[k.toLowerCase()] && !STEPS.includes(k.toUpperCase() as Step))) {
     const step = /^[1-7]$/.test(k) ? STEPS[Number(k) - 1] : (k.toUpperCase() as Step)
@@ -285,6 +334,15 @@ const empty = computed(() => score.value.staves.every((s) => (s.voices[0].measur
               <span class="voice-name">{{ st.name ?? `Voix ${i + 1}` }}</span>
               <button
                 type="button"
+                class="icon-toggle clef"
+                :title="st.clef === 'treble' ? 'Passer en clé de Fa' : 'Passer en clé de Sol'"
+                :aria-label="`Clé de ${st.clef === 'treble' ? 'Sol' : 'Fa'} (${st.name ?? i + 1}) : changer`"
+                @click="edit(() => editor.setStaffClef(i, st.clef === 'treble' ? 'bass' : 'treble'))"
+              >
+                {{ st.clef === 'treble' ? '𝄞' : '𝄢' }}
+              </button>
+              <button
+                type="button"
                 class="icon-toggle"
                 :class="{ on: solo === i }"
                 :aria-pressed="solo === i"
@@ -303,8 +361,21 @@ const empty = computed(() => score.value.staves.every((s) => (s.voices[0].measur
               >
                 <v-icon :icon="muted[i] ? mdiVolumeOff : mdiVolumeHigh" size="18" />
               </button>
+              <button
+                type="button"
+                class="icon-toggle del"
+                :disabled="score.staves.length <= 1"
+                :title="`Supprimer ${st.name ?? 'la voix'}`"
+                :aria-label="`Supprimer la voix ${st.name ?? i + 1}`"
+                @click="removeStaff(i)"
+              >
+                <v-icon :icon="mdiDeleteOutline" size="18" />
+              </button>
             </li>
           </ul>
+          <button class="bos-btn small" type="button" :disabled="score.staves.length >= MAX_STAVES" @click="addStaff">
+            <v-icon :icon="mdiPlus" size="18" /> Ajouter une voix
+          </button>
           <p class="kicker">Mesure</p>
           <div class="ts">
             <button
@@ -353,15 +424,33 @@ const empty = computed(() => score.value.staves.every((s) => (s.voices[0].measur
           :muted-staves="effectiveMuted"
           :multi="editor.multi.value"
           :check-rhythm="editor.checkRhythm.value"
+          :focus-staff="focusStaff"
+          :zoom="zoom"
+          :staff-limit="score.staves.length >= MAX_STAVES"
           @place="onPlace"
           @tap-element="(id) => editor.tapElement(id)"
           @tap-measure="(st, m) => editor.selectMeasure(st, m)"
-          @repitch="(id, p) => edit(() => editor.setPitch(id, p))"
+          @move-note="onMoveNote"
+          @focus-staff="toggleFocus"
+          @add-staff="addStaff"
           @add-line="(at) => edit(() => editor.addLine(at))"
           @resize-line="(line, fr) => editor.setLineWidths(line, fr)"
           @remove-line="onRemoveLine"
         />
-        <p v-if="empty" class="hint">Touche la portée pour poser une note, puis choisis son rythme.</p>
+        <p v-if="empty && focusStaff == null" class="hint">Touche la portée pour poser une note, puis choisis son rythme.</p>
+        <div v-if="focusStaff != null" class="focus-bar" role="group" aria-label="Zoom sur une portée">
+          <span class="focus-name">{{ focusName }}</span>
+          <button type="button" class="icon-toggle" :disabled="zoom <= ZOOMS[0]" aria-label="Dézoomer" title="Dézoomer" @click="stepZoom(-1)">
+            <v-icon :icon="mdiMagnifyMinusOutline" size="18" />
+          </button>
+          <span class="mono zoom-value">×{{ zoom }}</span>
+          <button type="button" class="icon-toggle" :disabled="zoom >= ZOOMS[ZOOMS.length - 1]" aria-label="Zoomer" title="Zoomer" @click="stepZoom(1)">
+            <v-icon :icon="mdiMagnifyPlusOutline" size="18" />
+          </button>
+          <button type="button" class="icon-toggle" aria-label="Revoir toutes les portées" title="Toutes les portées (Échap)" @click="exitFocus">
+            <v-icon :icon="mdiClose" size="18" />
+          </button>
+        </div>
       </template>
     </main>
 
@@ -408,6 +497,15 @@ const empty = computed(() => score.value.staves.every((s) => (s.voices[0].measur
   display: grid; place-items: center; cursor: pointer;
 }
 .icon-toggle.on { background: var(--ink); color: var(--paper); }
+.icon-toggle:disabled { opacity: 0.35; cursor: default; }
+.icon-toggle.clef { font-size: 1.25rem; color: var(--ink); line-height: 1; }
+.icon-toggle.del:not(:disabled):hover { color: var(--bad); }
+.focus-bar {
+  position: absolute; right: 8px; bottom: 8px; z-index: 3; display: flex; align-items: center; gap: 2px;
+  background: var(--card); border: 2px solid var(--ink); border-radius: 12px; box-shadow: 0 3px 0 var(--ink); padding: 2px 4px 2px 10px;
+}
+.focus-name { font-weight: 700; font-size: 0.85rem; max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 4px; }
+.zoom-value { font-size: 0.8rem; min-width: 2.6em; text-align: center; }
 .ts { display: flex; gap: 6px; }
 .ts-btn {
   flex: 1; height: 34px; border-radius: 9px; border: 2px solid var(--line); background: var(--paper);

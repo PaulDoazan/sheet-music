@@ -2,7 +2,10 @@
 /**
  * Page de l'éditeur : lignes de 4 mesures empilées, toutes les portées par ligne.
  * - Toucher une zone vide d'une portée : aperçu de la note (glisser pour ajuster), posée au relâcher → `place`.
- * - Toucher un élément → `tapElement` ; glisser verticalement un élément sélectionné → `repitch`.
+ * - Toucher un élément → `tapElement`.
+ * - Glisser un élément (en x et en y) → `moveNote` : lâché tout près d'une autre note, il s'aimante
+ *   sur elle et forme un accord ; une note d'accord glissée en x s'en décroche.
+ * - Toucher le nom d'une portée → `focusStaff` (zoom sur cette seule portée, `zoom` > 1 : défilement horizontal).
  * - Sélection multiple : toucher une zone vide → `tapMeasure`.
  * - L'aperçu de pose est décalé à gauche du doigt (pour rester visible) ; la note est posée sous l'aperçu.
  * - Glisser une barre de mesure intermédiaire → `resizeLine` (largeurs fixes, jamais adaptées au contenu).
@@ -11,7 +14,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useTheme } from 'vuetify'
-import { mdiClose, mdiPlus } from '@mdi/js'
+import { mdiClose, mdiMagnifyPlusOutline, mdiPlus } from '@mdi/js'
 import {
   Accidental,
   Beam,
@@ -25,6 +28,8 @@ import {
   Voice as VexVoice,
 } from 'vexflow/bravura'
 import {
+  chordGroups,
+  diatonicIndex,
   keyAlter,
   LINE_MEASURES,
   measureBeats,
@@ -44,6 +49,7 @@ import { pitchAtStep } from './pitchFromY'
 import { ledgerSteps, resolveStep, stepAtY } from './placeGesture'
 import { hitElement } from './hit'
 import PlacePreview from './PlacePreview.vue'
+import type { MoveTarget } from './moveTarget'
 
 const props = withDefaults(
   defineProps<{
@@ -54,13 +60,30 @@ const props = withDefaults(
     multi?: boolean
     /** « Vérifier le rythme » : mesures incomplètes / trop pleines en rouge. */
     checkRhythm?: boolean
+    /** Portée affichée seule (zoom), ou null : toutes. */
+    focusStaff?: number | null
+    /** Agrandissement (1 = la page tient en largeur). */
+    zoom?: number
+    /** « Ajouter une voix » désactivé (maximum atteint). */
+    staffLimit?: boolean
   }>(),
-  { selectedIds: () => [], playingIds: () => [], mutedStaves: () => [], multi: false, checkRhythm: false },
+  {
+    selectedIds: () => [],
+    playingIds: () => [],
+    mutedStaves: () => [],
+    multi: false,
+    checkRhythm: false,
+    focusStaff: null,
+    zoom: 1,
+    staffLimit: false,
+  },
 )
 const emit = defineEmits<{
   place: [staff: number, measure: number, index: number, pitch: Pitch]
   tapElement: [id: string]
-  repitch: [id: string, pitch: Pitch]
+  moveNote: [id: string, target: MoveTarget]
+  focusStaff: [staff: number]
+  addStaff: []
   tapMeasure: [staff: number, measure: number]
   addLine: [at: number]
   removeLine: [line: number]
@@ -78,11 +101,19 @@ const MIN_MEASURE_W = 40 // largeur minimale d'une mesure (glisser de barre)
 const PREVIEW_OFFSET_PX = 44 // décalage de l'aperçu à gauche du doigt (px écran)
 const BAR_HIT_PX = 12 // tolérance pour attraper une barre (px écran)
 const BAR_DRAG_PX = 6 // glissement horizontal minimal avant de déplacer une barre (px écran)
+const DRAG_PX = 6 // glissement minimal avant de déplacer une note (px écran)
+const SNAP_X = 12 // aimantation d'une note glissée sur l'abscisse d'une autre (unités logiques)
+
 
 interface ElemBox {
   id: string
   x: number
   y: number
+  /** Rang dans la mesure. */
+  index: number
+  /** Tête de l'accord (id de la note elle-même si elle est seule). */
+  head: string
+  rest: boolean
 }
 interface MeasureBox {
   line: number
@@ -109,6 +140,7 @@ const viewW = ref(0)
 const viewH = ref(0)
 const scale = ref(1)
 const pageH = ref(0)
+const pageW = ref(0)
 const boxes = ref<MeasureBox[]>([])
 const lineTops = ref<{ top: number; height: number }[]>([])
 const lineGeo = ref<LineGeo[]>([])
@@ -120,8 +152,13 @@ const colors = computed(() => {
 })
 
 const lineCount = computed(() => Math.max(1, Math.ceil((props.score.measureCount ?? LINE_MEASURES) / LINE_MEASURES)))
+/** Portées dessinées : la portée zoomée seule, sinon toutes. */
+const shown = computed(() => {
+  const f = props.focusStaff
+  return f != null && f >= 0 && f < props.score.staves.length ? [f] : props.score.staves.map((_, i) => i)
+})
 const systemH = computed(() => {
-  const n = props.score.staves.length
+  const n = shown.value.length
   return SYS_MARGIN * 2 + n * STAFF_H + (n - 1) * STAFF_GAP
 })
 
@@ -132,7 +169,16 @@ function shortName(s: Staff, i: number) {
   const base = m[1].length > 4 ? `${m[1].slice(0, 3)}.` : m[1]
   return m[2] ? `${base} ${m[2]}` : base
 }
-const names = computed(() => props.score.staves.map(shortName))
+/** Très court (petite échelle, la gouttière est étroite) : initiales + numéro (« V1 », « MD »). */
+function tinyName(s: Staff, i: number) {
+  const name = s.name ?? `Voix ${i + 1}`
+  return name
+    .split(/\s+/)
+    .map((w) => (/^\d+$/.test(w) ? w : (w[0]?.toUpperCase() ?? '')))
+    .join('')
+}
+const names = computed(() => props.score.staves.map(scale.value < 0.9 ? tinyName : shortName))
+const tiny = computed(() => scale.value < 0.9)
 
 const displayKey = (p: Pitch, staff: Staff) => pitchToVexKey({ ...p, octave: p.octave - (staff.clefOctave ?? 0) })
 /** Ligne d'accroche des silences : la pause (ronde) pend sous la 4e ligne. */
@@ -146,23 +192,28 @@ function draw() {
   el.innerHTML = ''
   const score = props.score
   const staves = score.staves
-  const n = staves.length
+  const order = shown.value
+  const n = order.length
   if (!n) return
   const pm = measureBeats(score.timeSignature)
   const ts = `${score.timeSignature[0]}/${score.timeSignature[1]}`
-  const isPiano = staves.some((st) => (st.program ?? 0) < 8)
+  const isPiano = order.some((si) => (staves[si].program ?? 0) < 8)
 
   // Échelle : 4 mesures lisibles en largeur, et si possible une ligne entière en hauteur (sans descendre sous 0,8).
-  const s = Math.max(0.6, Math.min(1.4, viewW.value / 720, Math.max(0.8, viewH.value / systemH.value)))
+  // Le zoom agrandit le tout sans resserrer les mesures : la page déborde en largeur et défile.
+  const s0 = Math.max(0.6, Math.min(1.4, viewW.value / 720, Math.max(0.8, viewH.value / systemH.value)))
+  const z = Math.max(1, props.zoom)
+  const s = s0 * z
   scale.value = s
-  const logicalW = viewW.value / s
+  const logicalW = viewW.value / s0
   const sysH = systemH.value
   const lines = lineCount.value
   const totalH = lines * sysH + (lines - 1) * SYS_GAP
   pageH.value = totalH * s
+  pageW.value = viewW.value * z
 
   const renderer = new Renderer(el, Renderer.Backends.SVG)
-  renderer.resize(viewW.value, totalH * s)
+  renderer.resize(viewW.value * z, totalH * s)
   const ctx = renderer.getContext()
   el.querySelector('svg')!.setAttribute('viewBox', `0 0 ${logicalW} ${totalH}`)
   ctx.setFillStyle(colors.value.ink)
@@ -175,45 +226,60 @@ function draw() {
   for (let line = 0; line < lines; line++) {
     const sysTop = line * (sysH + SYS_GAP)
     tops.push({ top: sysTop * s, height: sysH * s })
-    const staffTops = staves.map((_, i) => sysTop + SYS_MARGIN + i * (STAFF_H + STAFF_GAP))
+    const staffTops = order.map((_, k) => sysTop + SYS_MARGIN + k * (STAFF_H + STAFF_GAP))
 
-    // 1) éléments de chaque mesure
-    type Built = { voice: VexVoice; notes: StaveNote[]; model: (Note | null)[]; beams: Beam[]; bad: boolean }
+    // 1) éléments de chaque mesure (un accord = une StaveNote à plusieurs têtes)
+    type Built = { voice: VexVoice; notes: StaveNote[]; model: (Note[] | null)[]; beams: Beam[]; bad: boolean; content: Note[] }
     const rows: Built[][] = []
     for (let k = 0; k < LINE_MEASURES; k++) {
       const mi = line * LINE_MEASURES + k
       rows.push(
-        staves.map((staff, si) => {
+        order.map((si) => {
+          const staff = staves[si]
           const content = measuresOf(si)[mi] ?? []
           const fill = measureFill(content, pm)
           const notes: StaveNote[] = []
-          const model: (Note | null)[] = []
+          const model: (Note[] | null)[] = []
           const altered = new Map<string, number>()
-          for (const note of content) {
+          for (const [a, b] of chordGroups(content)) {
+            const note = content[a]
             let sn: StaveNote
+            let group: Note[] = [note]
             if (!note.pitch) {
               sn = new StaveNote({ keys: [restKey(staff, note.duration)], duration: `${note.duration}r`, dots: note.dots ?? 0, clef: staff.clef })
+              sn.setAttribute('id', note.id)
             } else {
+              // têtes triées du grave à l'aigu : l'ordre des clés = l'ordre des têtes et des ordonnées
+              group = content
+                .slice(a, b)
+                .filter((x) => x.pitch)
+                .sort((x, y) => diatonicIndex(x.pitch!) - diatonicIndex(y.pitch!) || (x.pitch!.alter ?? 0) - (y.pitch!.alter ?? 0))
               sn = new StaveNote({
-                keys: [displayKey(note.pitch, staff)],
+                keys: group.map((x) => displayKey(x.pitch!, staff)),
                 duration: note.point ? 'q' : note.duration,
                 dots: note.point ? 0 : (note.dots ?? 0),
                 clef: staff.clef,
                 auto_stem: true,
               })
-              const pk = `${note.pitch.step}${note.pitch.octave}`
-              const alter = note.pitch.alter ?? 0
-              // altération dessinée seulement si elle diffère de l'armure (ou de la précédente de la mesure)
-              const current = altered.get(pk) ?? keyAlter(key, note.pitch.step)
-              if (alter !== current) sn.addModifier(new Accidental(alter === 1 ? '#' : alter === -1 ? 'b' : 'n'), 0)
-              altered.set(pk, alter)
+              group.forEach((x, i) => {
+                const pk = `${x.pitch!.step}${x.pitch!.octave}`
+                const alter = x.pitch!.alter ?? 0
+                // altération dessinée seulement si elle diffère de l'armure (ou de la précédente de la mesure)
+                const current = altered.get(pk) ?? keyAlter(key, x.pitch!.step)
+                if (alter !== current) sn.addModifier(new Accidental(alter === 1 ? '#' : alter === -1 ? 'b' : 'n'), i)
+                altered.set(pk, alter)
+              })
               sn.setLedgerLineStyle({ fillStyle: colors.value.ink, strokeStyle: colors.value.ink, lineWidth: 1.4 })
               if (note.point) sn.getStem()?.setVisibility(false)
+              // accord : chaque tête porte l'id de sa note (sélection / lecture tête par tête)
+              if (group.length > 1) {
+                sn.setAttribute('id', `chord-${note.id}`)
+                group.forEach((x, i) => sn.noteHeads[i]?.setAttribute('id', x.id))
+              } else sn.setAttribute('id', note.id)
             }
             if (note.dots && !note.point) Dot.buildAndAttach([sn], { all: true })
-            sn.setAttribute('id', note.id)
             notes.push(sn)
-            model.push(note)
+            model.push(group)
           }
           // pas de silences de remplissage : seule une mesure vide montre sa pause, centrée
           if (fill.state === 'empty') {
@@ -227,18 +293,19 @@ function draw() {
             VexVoice.Mode.SOFT,
           )
           voice.addTickables(notes)
-          const beamable = notes.filter((_, j) => model[j]?.pitch && !model[j]?.point)
+          const beamable = notes.filter((_, j) => model[j]?.[0].pitch && !model[j]?.[0].point)
           const groups = score.timeSignature[1] === 8 ? [new Fraction(3, 8)] : [new Fraction(1, 4)]
           const beams = beamable.length > 1 ? Beam.generateBeams(beamable, { groups }) : []
-          return { voice, notes, model, beams, bad: fill.state === 'over' || fill.state === 'under' }
+          return { voice, notes, model, beams, content, bad: fill.state === 'over' || fill.state === 'under' }
         }),
       )
     }
 
     // 2) largeurs fixes (fractions choisies par glisser de barre, égales par défaut), jamais adaptées au contenu
     const fr = lineFractions(score.lineWidths?.[line])
-    const probe = staves.map((staff, si) => {
-      const st = new Stave(LEFT, staffTops[si], 100, { space_above_staff_ln: 0, space_below_staff_ln: 0 })
+    const probe = order.map((si, k) => {
+      const staff = staves[si]
+      const st = new Stave(LEFT, staffTops[k], 100, { space_above_staff_ln: 0, space_below_staff_ln: 0 })
       st.addClef(staff.clef, 'default', staff.clefOctave === -1 ? '8vb' : undefined)
       if (key) st.addKeySignature(VEX_KEY[key])
       if (line === 0) st.addTimeSignature(ts)
@@ -259,7 +326,7 @@ function draw() {
       const sts =
         k === 0
           ? probe
-          : staves.map((_, si) => new Stave(x, staffTops[si], 100, { space_above_staff_ln: 0, space_below_staff_ln: 0 }))
+          : order.map((_, k) => new Stave(x, staffTops[k], 100, { space_above_staff_ln: 0, space_below_staff_ln: 0 }))
       const start = k === 0 ? LEFT + startOffset : x
       sts.forEach((st) => {
         st.setNoteStartX(start)
@@ -279,28 +346,31 @@ function draw() {
         row.map((b) => b.voice),
         Math.max(20, area - 18),
       )
-      row.forEach((b, si) => {
-        b.voice.draw(ctx, sts[si])
+      row.forEach((b, r) => {
+        b.voice.draw(ctx, sts[r])
         b.beams.forEach((beam) => beam.setContext(ctx).draw())
         out.push({
           line,
-          staff: si,
+          staff: order[r],
           measure: line * LINE_MEASURES + k,
           x0: x,
           x1: x + (start - x) + area,
-          top: staffTops[si],
+          top: staffTops[r],
           bad: b.bad,
-          elems: b.notes
-            .map((sn, j) => {
-              const note = b.model[j]
-              if (!note) return null
-              return {
-                id: note.id,
-                x: (sn.getNoteHeadBeginX() + sn.getNoteHeadEndX()) / 2,
-                y: note.pitch ? sn.getYs()[0] : staffTops[si] + STAFF_H / 2,
-              }
-            })
-            .filter((e): e is ElemBox => !!e),
+          elems: b.notes.flatMap((sn, j) => {
+            const group = b.model[j]
+            if (!group) return []
+            const cx = (sn.getNoteHeadBeginX() + sn.getNoteHeadEndX()) / 2
+            const ys = sn.getYs()
+            return group.map((note, i) => ({
+              id: note.id,
+              x: cx,
+              y: note.pitch ? ys[i] : staffTops[r] + STAFF_H / 2,
+              index: b.content.indexOf(note),
+              head: group[0].pitch ? (b.content.find((c) => group.includes(c)) ?? note).id : note.id,
+              rest: !note.pitch,
+            }))
+          }),
         })
       })
       x += start - x + area
@@ -346,6 +416,7 @@ const nameTags = computed(() =>
     .filter((b) => b.measure % LINE_MEASURES === 0)
     .map((b) => ({
       key: `${b.line}-${b.staff}`,
+      staff: b.staff,
       top: (b.top + STAFF_H / 2) * scale.value,
       text: names.value[b.staff],
       muted: !!props.mutedStaves[b.staff],
@@ -355,7 +426,7 @@ const nameTags = computed(() =>
 // --- geste : pose / sélection / changement de hauteur -----------------------------------------
 interface Gesture {
   pointerId: number
-  kind: 'place' | 'element' | 'repitch' | 'measure' | 'bar'
+  kind: 'place' | 'element' | 'drag' | 'measure' | 'bar'
   box?: MeasureBox
   /** glisser de barre : ligne et barre (0…2) */
   line?: number
@@ -365,13 +436,18 @@ interface Gesture {
   startY: number
   lx: number
   ly: number
+  /** glisser de note : mesure visée et accord sur lequel la note est aimantée */
+  target?: MeasureBox
+  snap?: { x: number; head: string } | null
 }
 const gesture = ref<Gesture | null>(null)
 const barGuide = ref<{ line: number; bar: number; x: number; fractions: number[] } | null>(null)
 const hoverBar = ref(false)
-const preview = ref<{ x: number; step: number; staff: number; top: number; cancelled: boolean } | null>(null)
+const preview = ref<{ x: number; step: number; staff: number; top: number; cancelled: boolean; rest?: boolean; snapped?: boolean } | null>(
+  null,
+)
 const pointers = new Map<number, { x: number; y: number }>()
-let pinchY: number | null = null
+let pinch: { x: number; y: number } | null = null
 
 function toLogical(e: PointerEvent) {
   const r = canvas.value!.getBoundingClientRect()
@@ -422,7 +498,7 @@ function onDown(e: PointerEvent) {
     gesture.value = null
     preview.value = null
     barGuide.value = null
-    pinchY = avgY()
+    pinch = avgPoint()
     return
   }
   const { lx, ly } = toLogical(e)
@@ -438,7 +514,7 @@ function onDown(e: PointerEvent) {
   if (!box) return
   canvas.value!.setPointerCapture(e.pointerId)
   if (hit) {
-    gesture.value = { pointerId: e.pointerId, kind: 'element', box, id: hit.id, startY: e.clientY, lx, ly }
+    gesture.value = { pointerId: e.pointerId, kind: 'element', box, id: hit.id, startX: e.clientX, startY: e.clientY, lx, ly }
   } else if (props.multi) {
     gesture.value = { pointerId: e.pointerId, kind: 'measure', box, startY: e.clientY, lx, ly }
   } else {
@@ -448,9 +524,20 @@ function onDown(e: PointerEvent) {
     updatePreview(pbox, px, ly)
   }
 }
-function avgY() {
-  const ys = [...pointers.values()].map((p) => p.y)
-  return ys.reduce((a, b) => a + b, 0) / ys.length
+function avgPoint() {
+  const ps = [...pointers.values()]
+  return { x: ps.reduce((a, p) => a + p.x, 0) / ps.length, y: ps.reduce((a, p) => a + p.y, 0) / ps.length }
+}
+/** Accord (ou note seule) de la mesure dont l'abscisse est assez proche pour aimanter la note glissée. */
+function snapTarget(box: MeasureBox, x: number, dragged: ElemBox): { x: number; head: string } | null {
+  if (dragged.rest) return null
+  let best: { x: number; head: string } | null = null
+  for (const el of box.elems) {
+    if (el.id === dragged.id || el.rest) continue
+    const d = Math.abs(el.x - x)
+    if (d <= SNAP_X && (!best || d < Math.abs(best.x - x))) best = { x: el.x, head: el.head }
+  }
+  return best
 }
 function updatePreview(box: MeasureBox, lx: number, ly: number) {
   const { step, cancelled } = resolveStep(stepAtY(ly, box.top))
@@ -471,10 +558,10 @@ function onMove(e: PointerEvent) {
     return
   }
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
-  if (pinchY != null && pointers.size > 1) {
-    const y = avgY()
-    root.value?.scrollBy({ top: pinchY - y })
-    pinchY = y
+  if (pinch && pointers.size > 1) {
+    const p = avgPoint()
+    root.value?.scrollBy({ top: pinch.y - p.y, left: pinch.x - p.x })
+    pinch = p
     return
   }
   const g = gesture.value
@@ -494,17 +581,32 @@ function onMove(e: PointerEvent) {
     const box = hitBox(px, g.box.top + STAFF_H / 2, g.box) ?? g.box // même portée, mesure sous l'aperçu
     g.box = box
     updatePreview(box, px, ly)
-  } else if (g.kind === 'element' && g.id && props.selectedIds.includes(g.id) && Math.abs(e.clientY - g.startY) > 6) {
-    g.kind = 'repitch'
+  } else if (
+    g.kind === 'element' &&
+    (Math.abs(e.clientY - g.startY) > DRAG_PX || Math.abs(e.clientX - (g.startX ?? e.clientX)) > DRAG_PX)
+  ) {
+    g.kind = 'drag'
   }
-  if (g.kind === 'repitch') {
+  if (g.kind === 'drag') {
     const el = g.box.elems.find((x) => x.id === g.id)
-    updatePreview(g.box, el?.x ?? lx, ly)
+    if (!el) return
+    // la note suit le doigt (en x et en y), dans la même portée de la même ligne
+    const px = el.x + (lx - g.lx)
+    const target = hitBox(px, g.box.top + STAFF_H / 2, g.box) ?? g.box
+    const snap = snapTarget(target, px, el)
+    g.target = target
+    g.snap = snap
+    if (el.rest) {
+      preview.value = { x: Math.max(target.x0 + 8, Math.min(target.x1 - 8, px)), step: 4, staff: target.staff, top: target.top, cancelled: false, rest: true }
+    } else {
+      updatePreview(target, snap?.x ?? px, ly)
+      if (preview.value) preview.value.snapped = !!snap
+    }
   }
 }
 function onUp(e: PointerEvent) {
   pointers.delete(e.pointerId)
-  if (pointers.size === 0) pinchY = null
+  if (pointers.size === 0) pinch = null
   const g = gesture.value
   if (!g || g.pointerId !== e.pointerId) return
   gesture.value = null
@@ -524,9 +626,19 @@ function onUp(e: PointerEvent) {
   else if (p && !p.cancelled) {
     const pitch = pitchAtStep(staff.clef, staff.clefOctave ?? 0, p.step)
     if (g.kind === 'place') {
-      const index = g.box.elems.filter((x) => x.x < p.x).length
+      // après le dernier élément (accord compris) situé à gauche de l'aperçu
+      const index = g.box.elems.reduce((k, x) => (x.x < p.x ? Math.max(k, x.index + 1) : k), 0)
       emit('place', g.box.staff, g.box.measure, index, pitch)
-    } else if (g.kind === 'repitch' && g.id) emit('repitch', g.id, pitch)
+    } else if (g.kind === 'drag' && g.id) {
+      const box = g.target ?? g.box
+      const target: MoveTarget = { staff: box.staff, measure: box.measure, pitch: p.rest ? null : pitch }
+      if (g.snap) target.chordWith = g.snap.head
+      else {
+        const next = [...box.elems].sort((a, b) => a.x - b.x).find((x) => x.x > p.x && x.id !== g.id)
+        target.beforeId = next?.head ?? null
+      }
+      emit('moveNote', g.id, target)
+    }
   }
 }
 function onCancel(e: PointerEvent) {
@@ -557,7 +669,9 @@ const previewView = computed(() => {
     x: p.x * s,
     y: (p.top + (p.step * LINE_SPACING) / 2) * s,
     ledgers: ledgers.map((k) => (p.top + (k * LINE_SPACING) / 2) * s),
-    label: `${SOLFEGE[pitch.step]}${pitch.alter === 1 ? '♯' : pitch.alter === -1 ? '♭' : ''}${pitch.octave}`,
+    label: p.rest
+      ? 'silence'
+      : `${SOLFEGE[pitch.step]}${pitch.alter === 1 ? '♯' : pitch.alter === -1 ? '♭' : ''}${pitch.octave}${p.snapped ? ' · accord' : ''}`,
     cancelled: p.cancelled,
     s,
   }
@@ -572,8 +686,11 @@ function ensureVisible(id: string) {
     if (!el) continue
     const y0 = (b.top - 2 * LINE_SPACING) * scale.value
     const y1 = (b.top + STAFF_H + 2 * LINE_SPACING) * scale.value
-    if (y0 < sc.scrollTop || y1 > sc.scrollTop + sc.clientHeight)
-      sc.scrollTo({ top: Math.max(0, y0 - sc.clientHeight * 0.25), behavior: 'smooth' })
+    const x = el.x * scale.value
+    const to: ScrollToOptions = { behavior: 'smooth' }
+    if (y0 < sc.scrollTop || y1 > sc.scrollTop + sc.clientHeight) to.top = Math.max(0, y0 - sc.clientHeight * 0.25)
+    if (x < sc.scrollLeft + 40 || x > sc.scrollLeft + sc.clientWidth - 40) to.left = Math.max(0, x - sc.clientWidth / 2)
+    if (to.top != null || to.left != null) sc.scrollTo(to)
     return
   }
 }
@@ -615,6 +732,8 @@ watch(
     props.score.measureCount,
     props.score.keySignature,
     props.score.lineWidths,
+    props.focusStaff,
+    props.zoom,
     colors.value,
   ],
   () => nextTick(draw),
@@ -626,8 +745,8 @@ defineExpose({ ensureVisible, scrollToTop, scrollToBottom })
 </script>
 
 <template>
-  <div ref="root" class="page-view">
-    <div class="page" :style="{ height: `${pageH}px` }">
+  <div ref="root" class="page-view" :class="{ zoomed: zoom > 1 }">
+    <div class="page" :style="{ height: `${pageH}px`, width: zoom > 1 ? `${pageW}px` : undefined }">
       <div
         v-for="o in overlays"
         :key="o.key"
@@ -647,14 +766,19 @@ defineExpose({ ensureVisible, scrollToTop, scrollToBottom })
       />
       <!-- gouttière : on peut y faire défiler au doigt -->
       <div class="gutter" :style="{ width: `${LEFT * scale}px` }">
-        <span
+        <button
           v-for="t in nameTags"
           :key="t.key"
+          type="button"
           class="name mono"
-          :class="{ muted: t.muted }"
+          :class="{ muted: t.muted, focused: focusStaff === t.staff }"
           :style="{ top: `${t.top}px` }"
-          >{{ t.text }}</span
+          :aria-label="focusStaff === t.staff ? 'Revoir toutes les portées' : `Zoomer sur la portée ${t.text}`"
+          :title="focusStaff === t.staff ? 'Revoir toutes les portées' : 'Zoomer sur cette portée'"
+          @click="emit('focusStaff', t.staff)"
         >
+          {{ t.text }}<v-icon v-if="focusStaff !== t.staff && !tiny" :icon="mdiMagnifyPlusOutline" size="11" />
+        </button>
       </div>
       <button
         v-for="(l, i) in lineTops"
@@ -697,9 +821,12 @@ defineExpose({ ensureVisible, scrollToTop, scrollToBottom })
         :cancelled="previewView.cancelled"
       />
     </div>
-    <div class="add-row">
+    <div class="add-row" :style="{ width: `${viewW}px` }">
       <button type="button" class="bos-btn small add" @click="emit('addLine', lineTops.length); scrollToBottom()">
         <v-icon :icon="mdiPlus" size="18" /> Ajouter 4 mesures
+      </button>
+      <button type="button" class="bos-btn small add" :disabled="staffLimit" @click="emit('addStaff')">
+        <v-icon :icon="mdiPlus" size="18" /> Ajouter une voix
       </button>
     </div>
   </div>
@@ -710,6 +837,7 @@ defineExpose({ ensureVisible, scrollToTop, scrollToBottom })
   position: relative; width: 100%; height: 100%; overflow-y: auto; overflow-x: hidden;
   overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
 }
+.page-view.zoomed { overflow-x: auto; }
 .page { position: relative; }
 .canvas { position: absolute; inset: 0; cursor: crosshair; touch-action: none; user-select: none; -webkit-user-select: none; }
 .canvas.multi { cursor: pointer; }
@@ -727,12 +855,15 @@ defineExpose({ ensureVisible, scrollToTop, scrollToBottom })
   position: absolute; background: rgba(var(--v-theme-error), 0.16); border: 2px solid rgba(var(--v-theme-error), 0.7);
   border-radius: 6px; pointer-events: none;
 }
-.gutter { position: absolute; left: 0; top: 0; bottom: 0; touch-action: pan-y; z-index: 1; }
+.gutter { position: absolute; left: 0; top: 0; bottom: 0; touch-action: pan-x pan-y; z-index: 1; }
 .name {
-  position: absolute; left: 2px; transform: translateY(-50%); white-space: nowrap; pointer-events: none;
-  font-size: 0.66rem; font-weight: 700; padding: 1px 5px; border-radius: 999px;
-  background: var(--card); color: var(--ink-2); border: 1.5px solid var(--line);
+  position: absolute; left: 2px; transform: translateY(-50%); white-space: nowrap; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 2px; font: inherit; font-family: var(--mono);
+  font-size: 0.66rem; font-weight: 700; padding: 3px 6px; border-radius: 999px;
+  background: var(--card); color: var(--ink-2); border: 1.5px solid var(--line); touch-action: manipulation;
 }
+.name:hover { color: var(--ink); border-color: var(--ink-2); }
+.name.focused { background: var(--accent); color: #fff; border-color: var(--accent); }
 .name.muted { text-decoration: line-through; opacity: 0.6; }
 .line-btn {
   position: absolute; right: 2px; width: 26px; height: 26px; border-radius: 8px; border: 0; z-index: 1;
@@ -741,6 +872,6 @@ defineExpose({ ensureVisible, scrollToTop, scrollToBottom })
 .line-btn:hover { opacity: 1; background: var(--paper-2); }
 .line-del:hover { color: var(--bad); }
 .line-add:hover { color: var(--accent); }
-.add-row { display: flex; justify-content: center; padding: 8px 0 14px; }
+.add-row { position: sticky; left: 0; display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; padding: 8px 0 14px; }
 .add { text-decoration: none; }
 </style>

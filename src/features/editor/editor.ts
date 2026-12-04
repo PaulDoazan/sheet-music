@@ -5,14 +5,17 @@
  */
 import { computed, ref, type Ref } from 'vue'
 import {
+  chordGroups,
   diatonicIndex,
   fromDiatonicIndex,
   keyAlter,
   LINE_MEASURES,
+  normalizeChords,
   rekeyPitch,
   withKey,
   STEPS,
   type Alter,
+  type Clef,
   type Duration,
   type Note,
   type Pitch,
@@ -20,7 +23,14 @@ import {
   type Staff,
   type Step,
 } from '@/music/model'
+import type { MoveTarget } from '@/music/render/moveTarget'
 import { uid } from './templates'
+
+export type { MoveTarget }
+
+/** Nombre maximum de voix (portées) d'une partition. */
+export const MAX_STAVES = 8
+
 
 export interface Loc {
   staff: number
@@ -80,11 +90,17 @@ export function createScoreEditor(score: Ref<Score>) {
       lineWidths: score.value.lineWidths ?? null,
       selectedIds: selectedIds.value,
     })
-  function snapshot() {
-    undoStack.push(state())
+  function snapshot(prev = state()) {
+    undoStack.push(prev)
     if (undoStack.length > HISTORY_MAX) undoStack.shift()
     redoStack.length = 0
     historyVersion.value++
+  }
+  /** Applique `fn` ; n'entre dans l'historique que si quelque chose a changé. */
+  function commit(fn: () => void) {
+    const prev = state()
+    fn()
+    if (state() !== prev) snapshot(prev)
   }
   function restore(raw: string) {
     const s = JSON.parse(raw)
@@ -124,6 +140,36 @@ export function createScoreEditor(score: Ref<Score>) {
     const list = flat(loc.staff)
     const k = list.findIndex((l) => l.note.id === loc.note.id)
     return list[k + delta] ?? null
+  }
+
+  /** Indices [début, fin) du groupe d'accord de la note. */
+  function groupOf(loc: Loc): [number, number] {
+    const m = measuresOf(loc.staff)[loc.measure]
+    return chordGroups(m).find(([a, b]) => loc.index >= a && loc.index < b) ?? [loc.index, loc.index + 1]
+  }
+  /** Notes sélectionnées étendues à leurs accords entiers (têtes en premier). */
+  function selectedGroups(): Loc[] {
+    const seen = new Set<string>()
+    const out: Loc[] = []
+    for (const l of selectedNotes()) {
+      const [a, b] = groupOf(l)
+      const m = measuresOf(l.staff)[l.measure]
+      for (let i = a; i < b; i++) {
+        if (seen.has(m[i].id)) continue
+        seen.add(m[i].id)
+        out.push({ staff: l.staff, measure: l.measure, index: i, note: m[i] })
+      }
+    }
+    return out
+  }
+  /** Première note du groupe suivant (après l'accord de `loc`), toutes mesures confondues. */
+  function nextGroup(loc: Loc): Loc | null {
+    const [, b] = groupOf(loc)
+    return neighbour({ ...loc, index: b - 1, note: measuresOf(loc.staff)[loc.measure][b - 1] }, 1)
+  }
+  /** Avant de retirer la note `index` : si c'est une tête d'accord, la note suivante devient la tête. */
+  function detachAt(m: Note[], index: number) {
+    if (m[index + 1]?.chord && !m[index].chord) delete m[index + 1].chord
   }
 
   // --- sélection ----------------------------------------------------------------------------
@@ -171,7 +217,7 @@ export function createScoreEditor(score: Ref<Score>) {
     let ref: number
     let at: { staff: number; measure: number; index: number }
     if (p) {
-      at = { staff: p.staff, measure: p.measure, index: p.index + 1 }
+      at = { staff: p.staff, measure: p.measure, index: groupOf(p)[1] } // après tout l'accord
       let back: Loc | null = p
       while (back && !back.note.pitch) back = neighbour(back, -1)
       ref = back?.note.pitch ? diatonicIndex(back.note.pitch) : centerIndex(score.value.staves[p.staff])
@@ -182,15 +228,28 @@ export function createScoreEditor(score: Ref<Score>) {
     return placePoint(at.staff, at.measure, at.index, fromDiatonicIndex(nearestIndex(step, ref)))
   }
 
+  /** Le rythme s'applique à tout l'accord ; avec une seule note (ou un seul accord), on passe au suivant. */
   function applyRhythm(fn: (n: Note) => void) {
-    const sel = selectedNotes()
+    const sel = selectedGroups()
     if (!sel.length) return
+    const single = new Set(sel.map((l) => `${l.staff}:${l.measure}:${groupOf(l)[0]}`)).size === 1
     snapshot()
     sel.forEach((l) => fn(l.note))
-    if (sel.length === 1) {
-      const next = neighbour(sel[0], 1)
+    normalizeTouched(sel)
+    if (single) {
+      const next = nextGroup(sel[0])
       if (next) selectedIds.value = [next.note.id]
       dotted.value = false // le point de durée ne vaut que pour une note
+    }
+  }
+  function normalizeTouched(locs: { staff: number; measure: number }[]) {
+    const done = new Set<string>()
+    for (const l of locs) {
+      const k = `${l.staff}:${l.measure}`
+      if (done.has(k)) continue
+      done.add(k)
+      const m = measuresOf(l.staff)[l.measure]
+      if (m) normalizeChords(m)
     }
   }
   const setNoteDuration = (n: Note) => {
@@ -205,12 +264,22 @@ export function createScoreEditor(score: Ref<Score>) {
   }
   function toggleDot() {
     dotted.value = !dotted.value
-    const sel = selectedNotes()
+    const sel = selectedGroups()
     if (!sel.length) return
     snapshot()
     sel.forEach((l) => setNoteDuration(l.note)) // le point modifie la note, sans avancer
+    normalizeTouched(sel)
   }
+  /** Un accord devient un seul silence (ses autres notes disparaissent). */
   function toRest() {
+    const sel = selectedGroups()
+    if (!sel.length) return
+    const members = new Set(sel.filter((l) => l.note.chord).map((l) => l.note.id))
+    if (members.size) {
+      const kept = sel.filter((l) => !l.note.chord).map((l) => l.note.id)
+      selectedIds.value = [...new Set([...kept, ...selectedIds.value.filter((id) => !members.has(id))])]
+      if (!selectedIds.value.length) selectedIds.value = kept
+    }
     applyRhythm((n) => {
       n.pitch = null
       if (n.point) {
@@ -219,6 +288,13 @@ export function createScoreEditor(score: Ref<Score>) {
         delete n.point
       }
     })
+    if (members.size) {
+      score.value.staves.forEach((_, si) =>
+        measuresOf(si).forEach((m) => {
+          for (let k = m.length - 1; k >= 0; k--) if (members.has(m[k].id)) m.splice(k, 1)
+        }),
+      )
+    }
   }
 
   function editPitches(fn: (p: Pitch) => Pitch) {
@@ -260,10 +336,84 @@ export function createScoreEditor(score: Ref<Score>) {
     const ids = new Set(sel.map((l) => l.note.id))
     score.value.staves.forEach((_, si) =>
       measuresOf(si).forEach((m) => {
-        for (let k = m.length - 1; k >= 0; k--) if (ids.has(m[k].id)) m.splice(k, 1)
+        for (let k = m.length - 1; k >= 0; k--)
+          if (ids.has(m[k].id)) {
+            detachAt(m, k)
+            m.splice(k, 1)
+          }
       }),
     )
     selectedIds.value = prev && !ids.has(prev.note.id) ? [prev.note.id] : []
+  }
+
+  /**
+   * Déplace une note glissée : dans un accord (aimantée sur une autre note), ou seule avant `beforeId`.
+   * Une note d'accord glissée ailleurs s'en décroche ; une tête d'accord laisse la note suivante prendre sa place.
+   */
+  function moveNote(id: string, to: MoveTarget) {
+    const from = locate(id)
+    const dest = measuresOf(to.staff)[to.measure]
+    if (!from || !dest) return
+    commit(() => {
+      const src = measuresOf(from.staff)[from.measure]
+      const note = src[from.index]
+      let beforeId = to.beforeId ?? null
+      if (beforeId === id) beforeId = src[from.index + 1]?.id ?? null
+      detachAt(src, from.index)
+      src.splice(from.index, 1)
+      if (note.pitch && to.pitch) note.pitch = keyed(to.pitch)
+      delete note.chord
+      const anchor = to.chordWith && to.chordWith !== id ? dest.findIndex((n) => n.id === to.chordWith) : -1
+      if (anchor >= 0 && note.pitch && dest[anchor].pitch) {
+        const [, end] = chordGroups(dest).find(([a, b]) => anchor >= a && anchor < b)!
+        note.chord = true
+        dest.splice(end, 0, note)
+      } else {
+        const at = beforeId ? dest.findIndex((n) => n.id === beforeId) : -1
+        let index = at >= 0 ? at : dest.length
+        while (dest[index]?.chord) index++ // jamais au milieu d'un accord
+        dest.splice(index, 0, note)
+      }
+      normalizeChords(src)
+      normalizeChords(dest)
+      selectedIds.value = [id]
+    })
+  }
+
+  // --- voix (portées) --------------------------------------------------------------------------
+  /** Ajoute une portée vide (lue en même temps que les autres) ; même instrument que la première. */
+  function addStaff(clef: Clef = 'treble') {
+    const staves = score.value.staves
+    if (staves.length >= MAX_STAVES) return
+    snapshot()
+    const used = new Set(staves.map((s) => s.name))
+    let k = staves.length + 1
+    while (used.has(`Voix ${k}`)) k++
+    staves.push({
+      id: uid('s'),
+      name: `Voix ${k}`,
+      clef,
+      program: staves[0]?.program ?? 0,
+      voices: [
+        { id: uid('v'), notes: [], measures: Array.from({ length: score.value.measureCount ?? LINE_MEASURES }, () => []) },
+      ],
+    })
+  }
+  function removeStaff(index: number) {
+    const staves = score.value.staves
+    if (staves.length <= 1 || !staves[index]) return
+    snapshot()
+    const removed = new Set(measuresOf(index).flatMap((m) => m.map((n) => n.id)))
+    staves.splice(index, 1)
+    selectedIds.value = selectedIds.value.filter((id) => !removed.has(id))
+  }
+  /** Change la clé d'une portée ; les hauteurs (réelles) ne bougent pas. */
+  function setStaffClef(index: number, clef: Clef) {
+    const st = score.value.staves[index]
+    if (!st || (st.clef === clef && !st.clefOctave)) return
+    snapshot()
+    st.clef = clef
+    delete st.clefOctave
   }
 
   // --- lignes / chiffrage --------------------------------------------------------------------
@@ -384,6 +534,10 @@ export function createScoreEditor(score: Ref<Score>) {
     transpose,
     setPitch,
     removeSelected,
+    moveNote,
+    addStaff,
+    removeStaff,
+    setStaffClef,
     addLine,
     removeLine,
     setLineWidths,

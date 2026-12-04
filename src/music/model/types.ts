@@ -25,6 +25,11 @@ export interface Note {
   dots?: 0 | 1
   /** Point posé dont le rythme n'est pas encore choisi (`duration` vaut alors 'q'). */
   point?: true
+  /**
+   * Accord : sonne en même temps que la note précédente de la mesure (même attaque, même durée).
+   * Jamais sur la 1re note d'une mesure, ni sur un silence ou après un silence.
+   */
+  chord?: true
 }
 
 export interface Voice {
