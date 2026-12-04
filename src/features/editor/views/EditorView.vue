@@ -433,6 +433,7 @@ const empty = computed(() => score.value.staves.every((s) => (s.voices[0].measur
           @move-note="onMoveNote"
           @focus-staff="toggleFocus"
           @add-staff="addStaff"
+          @set-clef="(i, c) => edit(() => editor.setStaffClef(i, c))"
           @add-line="(at) => edit(() => editor.addLine(at))"
           @resize-line="(line, fr) => editor.setLineWidths(line, fr)"
           @remove-line="onRemoveLine"
