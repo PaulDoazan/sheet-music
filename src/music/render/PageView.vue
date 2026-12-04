@@ -5,6 +5,7 @@
  * - Toucher un élément → `tapElement`.
  * - Glisser un élément (en x et en y) → `moveNote` : lâché tout près d'une autre note, il s'aimante
  *   sur elle et forme un accord ; une note d'accord glissée en x s'en décroche.
+ * - Toucher la clé d'une portée (début de ligne) → petit menu Sol / Fa → `setClef`.
  * - Toucher le nom d'une portée → `focusStaff` (zoom sur cette seule portée, `zoom` > 1 : défilement horizontal).
  * - Sélection multiple : toucher une zone vide → `tapMeasure`.
  * - L'aperçu de pose est décalé à gauche du doigt (pour rester visible) ; la note est posée sous l'aperçu.
@@ -36,6 +37,7 @@ import {
   measureFill,
   pitchToVexKey,
   SOLFEGE,
+  type Clef,
   type Note,
   type Pitch,
   type Score,
@@ -85,6 +87,7 @@ const emit = defineEmits<{
   focusStaff: [staff: number]
   addStaff: []
   tapMeasure: [staff: number, measure: number]
+  setClef: [staff: number, clef: Clef]
   addLine: [at: number]
   removeLine: [line: number]
   resizeLine: [line: number, fractions: number[]]
@@ -169,6 +172,16 @@ function shortName(s: Staff, i: number) {
   const base = m[1].length > 4 ? `${m[1].slice(0, 3)}.` : m[1]
   return m[2] ? `${base} ${m[2]}` : base
 }
+const CLEF_CHOICES: { value: Clef; label: string; glyph: string }[] = [
+  { value: 'treble', label: 'Clé de Sol', glyph: '𝄞' },
+  { value: 'bass', label: 'Clé de Fa', glyph: '𝄢' },
+]
+// redessin (clé changée, zoom, ajout de voix…) : le menu n'a plus de position fiable
+watch(
+  () => [props.score.staves.length, props.focusStaff, props.zoom],
+  () => (clefMenu.value = null),
+)
+
 /** Très court (petite échelle, la gouttière est étroite) : initiales + numéro (« V1 », « MD »). */
 function tinyName(s: Staff, i: number) {
   const name = s.name ?? `Voix ${i + 1}`
@@ -443,6 +456,24 @@ interface Gesture {
 const gesture = ref<Gesture | null>(null)
 const barGuide = ref<{ line: number; bar: number; x: number; fractions: number[] } | null>(null)
 const hoverBar = ref(false)
+const hoverClef = ref(false)
+/** Menu de choix de clé ouvert sur une portée (coordonnées logiques du coin de la clé). */
+const clefMenu = ref<{ staff: number; x: number; y: number } | null>(null)
+/** Zone de clé (début de ligne, avant les notes) sous le pointeur : la portée, sinon null. */
+function clefAt(lx: number, ly: number): { staff: number; top: number } | null {
+  for (const b of boxes.value) {
+    if (b.measure % LINE_MEASURES !== 0) continue
+    const g = lineGeo.value[b.line]
+    if (!g || lx < LEFT || lx >= g.start) continue
+    if (ly >= b.top - LINE_SPACING && ly <= b.top + STAFF_H + LINE_SPACING) return { staff: b.staff, top: b.top }
+  }
+  return null
+}
+function chooseClef(clef: Clef) {
+  const m = clefMenu.value
+  clefMenu.value = null
+  if (m) emit('setClef', m.staff, clef)
+}
 const preview = ref<{ x: number; step: number; staff: number; top: number; cancelled: boolean; rest?: boolean; snapped?: boolean } | null>(
   null,
 )
@@ -502,6 +533,16 @@ function onDown(e: PointerEvent) {
     return
   }
   const { lx, ly } = toLogical(e)
+  // un menu de clé ouvert : toucher ailleurs le ferme, sans rien poser
+  if (clefMenu.value) {
+    clefMenu.value = null
+    return
+  }
+  const clef = clefAt(lx, ly)
+  if (clef) {
+    clefMenu.value = { staff: clef.staff, x: LEFT, y: clef.top + STAFF_H + LINE_SPACING }
+    return
+  }
   const box = hitBox(lx, ly)
   const hit = box && hitElement(box.elems, lx, ly)
   // une note sous le doigt passe avant la barre (la 1re note d'une mesure est tout près de sa barre)
@@ -554,6 +595,7 @@ function onMove(e: PointerEvent) {
     if (e.pointerType === 'mouse' && !gesture.value) {
       const { lx, ly } = toLogical(e)
       hoverBar.value = !!barAt(lx, ly)
+      hoverClef.value = !hoverBar.value && !!clefAt(lx, ly)
     }
     return
   }
@@ -757,7 +799,7 @@ defineExpose({ ensureVisible, scrollToTop, scrollToBottom })
       <div
         ref="canvas"
         class="canvas"
-        :class="{ multi, 'on-bar': hoverBar || !!barGuide }"
+        :class="{ multi, 'on-bar': hoverBar || !!barGuide, 'on-clef': hoverClef }"
         @pointerdown="onDown"
         @pointermove="onMove"
         @pointerup="onUp"
@@ -806,6 +848,27 @@ defineExpose({ ensureVisible, scrollToTop, scrollToBottom })
         <v-icon :icon="mdiClose" size="16" />
       </button>
       <div
+        v-if="clefMenu"
+        class="clef-menu card"
+        role="menu"
+        :aria-label="`Clé de la portée ${names[clefMenu.staff]}`"
+        :style="{ left: `${clefMenu.x * scale}px`, top: `${clefMenu.y * scale}px` }"
+        @keydown.esc="clefMenu = null"
+      >
+        <button
+          v-for="c in CLEF_CHOICES"
+          :key="c.value"
+          type="button"
+          role="menuitemradio"
+          class="clef-choice"
+          :class="{ on: score.staves[clefMenu.staff]?.clef === c.value }"
+          :aria-checked="score.staves[clefMenu.staff]?.clef === c.value"
+          @click="chooseClef(c.value)"
+        >
+          <span class="glyph" aria-hidden="true">{{ c.glyph }}</span>{{ c.label }}
+        </button>
+      </div>
+      <div
         v-if="guideView"
         class="bar-guide"
         :style="{ left: `${guideView.left}px`, top: `${guideView.top}px`, height: `${guideView.height}px` }"
@@ -842,6 +905,18 @@ defineExpose({ ensureVisible, scrollToTop, scrollToBottom })
 .canvas { position: absolute; inset: 0; cursor: crosshair; touch-action: none; user-select: none; -webkit-user-select: none; }
 .canvas.multi { cursor: pointer; }
 .canvas.on-bar { cursor: col-resize; }
+.canvas.on-clef { cursor: pointer; }
+.clef-menu {
+  position: absolute; z-index: 4; display: flex; flex-direction: column; gap: 2px; padding: 4px; min-width: 150px;
+  border: 2px solid var(--ink); box-shadow: 0 3px 0 var(--ink); border-radius: 12px;
+}
+.clef-choice {
+  display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px; border: 0; border-radius: 9px;
+  background: transparent; color: var(--ink); font: inherit; font-weight: 600; cursor: pointer; text-align: left;
+}
+.clef-choice:hover { background: var(--paper-2); }
+.clef-choice.on { background: var(--ink); color: var(--paper); }
+.clef-choice .glyph { font-size: 1.5rem; line-height: 1; width: 1.1em; text-align: center; }
 .bar-guide {
   position: absolute; width: 3px; transform: translateX(-50%); background: var(--accent); border-radius: 2px;
   pointer-events: none; z-index: 2; box-shadow: 0 0 0 3px rgba(var(--v-theme-primary), 0.18);
