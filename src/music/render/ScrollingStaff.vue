@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
- * Portée défilante (droite → gauche) : clés fixes, ruban de notes en mouvement, curseur accroché
- * à la note courante. La vitesse suit le rythme du joueur (voir tapeScroller).
+ * Portée défilante (droite → gauche) : clés fixes, ruban de colonnes en mouvement (note isolée ou accord,
+ * éventuellement à cheval sur les deux portées), curseur accroché à la colonne courante.
+ * La vitesse suit le rythme du joueur (voir tapeScroller).
  *
  * Deux calques : portées + clés (statique, redessiné au resize/thème) et ruban de notes (fenêtre
  * autour du curseur, redessiné à chaque réponse ; déplacé par transform à chaque frame).
@@ -22,18 +23,24 @@ import { pitchToVexKey, type Clef, type Pitch } from '@/music/model'
 import { LINE_SPACING, type StaffExtent } from './layout'
 import { createTapeScroller } from './tapeScroller'
 
-export type TapeNoteStyle = 'default' | 'correct' | 'wrong'
+/** `current` : note attendue dans un accord. */
+export type TapeNoteStyle = 'default' | 'current' | 'correct' | 'wrong'
 export interface TapeNote {
   id: string
   clef: Clef
   pitch: Pitch
   style?: TapeNoteStyle
 }
+/** Une colonne : une note, ou les notes d'un accord. */
+export interface TapeItem {
+  id: string
+  notes: TapeNote[]
+}
 
 const props = withDefaults(
   defineProps<{
     clefs: Clef[]
-    notes: TapeNote[]
+    items: TapeItem[]
     cursor: number
     /** Le ruban avance seulement quand `running` est vrai. */
     running: boolean
@@ -59,14 +66,14 @@ const cursorEl = ref<HTMLDivElement>()
 const theme = useTheme()
 const colors = computed(() => {
   const c = theme.global.current.value.colors
-  return { ink: c.ink as string, good: c.success, bad: c.error }
+  return { ink: c.ink as string, good: c.success, bad: c.error, current: c.primary }
 })
 
 // géométrie (mise à jour par drawStatic)
 const geo = shallowRef({ w: 0, h: 0, scale: 1, offsetY: 0, logicalW: 0, logicalH: 0, clefEnd: 0, tops: [] as number[] })
 const win = shallowRef({ start: 0, end: 0 })
-/** centre local (x) et y de chaque tête de note dessinée, en unités logiques */
-const heads = shallowRef<Record<string, { x: number; y: number; stemUp: boolean; index: number }>>({})
+/** centre local (x) et y de chaque tête de note dessinée, en unités logiques ; `chord` : dans un accord */
+const heads = shallowRef<Record<string, { x: number; y: number; stemUp: boolean; index: number; chord: boolean }>>({})
 
 const scroller = createTapeScroller({ spacing: SPACING, targetX: SPACING * 1.4, minX: SPACING * 0.4 })
 let translate = 0 // translation courante du ruban (logique)
@@ -139,7 +146,7 @@ function drawTape() {
   el.innerHTML = ''
   const visible = Math.ceil((g.logicalW - g.clefEnd) / SPACING) + 3
   const start = Math.max(0, props.cursor - BEHIND)
-  const end = Math.min(props.notes.length, props.cursor + visible)
+  const end = Math.min(props.items.length, props.cursor + visible)
   win.value = { start, end }
   const tapeW = (end - start) * SPACING + 2 * PAD
 
@@ -158,28 +165,46 @@ function drawTape() {
 
   const out: typeof heads.value = {}
   for (let i = start; i < end; i++) {
-    const n = props.notes[i]
-    const si = Math.max(0, props.clefs.indexOf(n.clef))
-    const sn = new StaveNote({ clef: n.clef, keys: [pitchToVexKey(n.pitch)], duration: 'q', auto_stem: true })
-    const c = n.style === 'correct' ? colors.value.good : n.style === 'wrong' ? colors.value.bad : colors.value.ink
-    sn.setStyle({ fillStyle: c, strokeStyle: c })
-    sn.setLedgerLineStyle({ fillStyle: c, strokeStyle: c, lineWidth: 1.4 })
-    sn.setStave(staves[si])
-    const mc = new ModifierContext()
-    sn.addToModifierContext(mc)
-    mc.preFormat()
+    const item = props.items[i]
+    const chord = item.notes.length > 1
     const tc = new TickContext()
-    tc.addTickable(sn).preFormat().setX((i - start) * SPACING + PAD)
-    sn.setContext(ctx).draw()
-    out[n.id] = {
-      x: (sn.getNoteHeadBeginX() + sn.getNoteHeadEndX()) / 2,
-      y: sn.getYs()[0],
-      stemUp: (sn as StemmableNote).getStemDirection() === 1,
-      index: i,
+    // une StaveNote par portée : les notes d'un accord à cheval sont alignées sur la même abscisse
+    // (une note dont la clé n'est pas affichée va sur la première portée)
+    const staffOf = (n: TapeNote) => Math.max(0, props.clefs.indexOf(n.clef))
+    const groups = props.clefs
+      .map((_, si) => ({ si, notes: item.notes.filter((n) => staffOf(n) === si) }))
+      .filter((g) => g.notes.length)
+    const drawn = groups.map((g) => {
+      const sn = new StaveNote({ clef: g.notes[0].clef, keys: g.notes.map((n) => pitchToVexKey(n.pitch)), duration: 'q', auto_stem: true })
+      const styles = g.notes.map((n) => colorOf(n.style))
+      // hampe et lignes supplémentaires : couleur commune si toutes les notes l'ont, sinon encre
+      const shared = styles.every((c) => c === styles[0]) ? styles[0] : colors.value.ink
+      sn.setStyle({ fillStyle: shared, strokeStyle: shared })
+      styles.forEach((c, k) => sn.setKeyStyle(k, { fillStyle: c, strokeStyle: c }))
+      sn.setLedgerLineStyle({ fillStyle: shared, strokeStyle: shared, lineWidth: 1.4 })
+      sn.setStave(staves[g.si])
+      const mc = new ModifierContext()
+      sn.addToModifierContext(mc)
+      mc.preFormat()
+      tc.addTickable(sn)
+      return { g, sn }
+    })
+    tc.preFormat().setX((i - start) * SPACING + PAD)
+    for (const { g, sn } of drawn) {
+      sn.setContext(ctx).draw()
+      const x = (sn.getNoteHeadBeginX() + sn.getNoteHeadEndX()) / 2
+      const ys = sn.getYs()
+      const stemUp = (sn as StemmableNote).getStemDirection() === 1
+      g.notes.forEach((n, k) => (out[n.id] = { x, y: ys[k], stemUp, index: i, chord }))
     }
   }
   heads.value = out
   applyTransform()
+}
+
+function colorOf(style: TapeNoteStyle | undefined): string {
+  const c = colors.value
+  return style === 'correct' ? c.good : style === 'wrong' ? c.bad : style === 'current' ? c.current : c.ink
 }
 
 /** Translation (logique) du ruban, telle que la note i soit à clefEnd + origine + xOf(i). */
@@ -192,8 +217,8 @@ function applyTransform() {
   const g = geo.value
   translate = computeTranslate()
   if (wrapper.value) wrapper.value.style.transform = `translate3d(${translate * g.scale}px, 0, 0)`
-  const cur = props.notes[props.cursor]
-  const head = cur && heads.value[cur.id]
+  const cur = props.items[props.cursor]
+  const head = cur && heads.value[cur.notes[0].id]
   if (cursorEl.value) {
     cursorEl.value.style.opacity = head ? '1' : '0'
     if (head) cursorEl.value.style.transform = `translate3d(${(translate + head.x) * g.scale}px, 0, 0)`
@@ -218,10 +243,23 @@ const labelItems = computed(() => {
     .map(([id, text]) => {
       const hd = heads.value[id]
       if (!hd) return null
+      const fontSize = Math.max(11, 7.5 * g.scale)
+      // accord : à gauche des têtes (au-dessus ou au-dessous, elle chevaucherait les autres notes ;
+      // à droite se trouve la flèche de la note attendue, et la colonne précédente n'a rien à sa droite)
+      if (hd.chord) return { id, text, x: (hd.x - 2.9 * LINE_SPACING) * g.scale, y: hd.y * g.scale, fontSize: fontSize * 0.85 }
       const dy = (hd.stemUp ? 1 : -1) * 2.6 * LINE_SPACING
-      return { id, text, x: hd.x * g.scale, y: (hd.y + dy) * g.scale, fontSize: Math.max(11, 7.5 * g.scale) }
+      return { id, text, x: hd.x * g.scale, y: (hd.y + dy) * g.scale, fontSize }
     })
     .filter((v): v is NonNullable<typeof v> => !!v)
+})
+
+/** Flèche à droite de la note attendue d'un accord (style `current`) : repère de forme, pas seulement de couleur. */
+const pointer = computed(() => {
+  const g = geo.value
+  const note = props.items[props.cursor]?.notes.find((n) => n.style === 'current')
+  const hd = note && heads.value[note.id]
+  if (!hd) return null
+  return { x: (hd.x + 2.3 * LINE_SPACING) * g.scale, y: hd.y * g.scale, size: Math.max(6, 0.55 * LINE_SPACING * g.scale) }
 })
 
 /** Position (px, relative au composant) de la tête d'une note visible — pour les animations. */
@@ -269,7 +307,7 @@ watch(
     if (c > old) scroller.answered(performance.now())
   },
 )
-watch(() => props.notes, drawTape, { deep: true })
+watch(() => props.items, drawTape, { deep: true })
 watch(() => [props.clefs, props.extents, colors.value], redrawAll, { deep: true })
 
 defineExpose({ notePosition })
@@ -299,6 +337,12 @@ defineExpose({ notePosition })
           :style="{ left: `${l.x}px`, top: `${l.y}px`, fontSize: `${l.fontSize}px` }"
           >{{ l.text }}</span
         >
+        <span
+          v-if="pointer"
+          class="note-pointer"
+          aria-hidden="true"
+          :style="{ left: `${pointer.x}px`, top: `${pointer.y}px`, borderWidth: `${pointer.size}px ${pointer.size * 1.5}px ${pointer.size}px 0` }"
+        />
       </div>
     </div>
   </div>
@@ -326,5 +370,12 @@ defineExpose({ notePosition })
   background: var(--card); border: 1.5px solid currentColor; color: var(--bad);
   animation: pop 0.25s ease-out;
 }
+.note-pointer {
+  position: absolute; transform: translate(-50%, -50%); width: 0; height: 0; pointer-events: none;
+  border-style: solid; border-color: transparent var(--accent) transparent transparent;
+  animation: nudge 0.9s ease-in-out infinite alternate;
+}
+@keyframes nudge { to { margin-left: -3px; } }
+@media (prefers-reduced-motion: reduce) { .note-pointer { animation: none; } }
 @keyframes pop { from { transform: translate(-50%, -50%) scale(0.6); opacity: 0; } }
 </style>

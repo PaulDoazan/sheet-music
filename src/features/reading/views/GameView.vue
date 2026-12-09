@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { mdiArrowLeft, mdiFlagCheckered } from '@mdi/js'
 import { diatonicIndex, parsePitch, SOLFEGE, type Clef, type Step } from '@/music/model'
-import ScrollingStaff, { type TapeNote } from '@/music/render/ScrollingStaff.vue'
+import ScrollingStaff, { type TapeItem } from '@/music/render/ScrollingStaff.vue'
 import { extentForRange } from '@/music/render/layout'
 import { createReadingGame } from '../game'
 import { CLEF_MODES, isTimed, loadSettings, playedClefs, recordKey, settingsFromQuery, settingsToQuery, summary } from '../settings'
@@ -13,7 +13,7 @@ import NoteButtons from '../components/NoteButtons.vue'
 import RotateHint from '@/components/RotateHint.vue'
 import FullscreenToggle from '@/components/FullscreenToggle.vue'
 import SoundToggle from '@/components/SoundToggle.vue'
-import { playPitch, preloadPiano } from '@/music/audio/piano'
+import { playChord, playPitch, preloadPiano } from '@/music/audio/piano'
 import { soundOn } from '@/music/audio/soundPref'
 
 const route = useRoute()
@@ -35,9 +35,19 @@ const buttons = ref<InstanceType<typeof NoteButtons>>()
 // ---------- partition affichée ----------
 const staffClefs = computed<Clef[]>(() => playedClefs(settings.value.clefMode))
 
-const tapeNotes = computed<TapeNote[]>(() =>
-  state.notes.map((n) => ({ id: n.id, clef: n.clef, pitch: n.pitch, style: n.status === 'pending' ? 'default' : n.status })),
-)
+// dans un accord, la note attendue est mise en couleur : on répond de la plus grave à la plus aiguë
+const tapeItems = computed<TapeItem[]>(() => {
+  const current = state.items[state.cursor]?.notes.length > 1 ? game.currentNote.value?.id : undefined
+  return state.items.map((item) => ({
+    id: item.id,
+    notes: item.notes.map((n) => ({
+      id: n.id,
+      clef: n.clef,
+      pitch: n.pitch,
+      style: n.status !== 'pending' ? n.status : n.id === current ? 'current' : 'default',
+    })),
+  }))
+})
 
 const extents = computed(() =>
   staffClefs.value.map((clef) => {
@@ -46,10 +56,12 @@ const extents = computed(() =>
   }),
 )
 
+// nom des notes ratées des dernières colonnes (et de l'accord en cours)
 const labels = computed(() => {
   const out: Record<string, string> = {}
   const from = Math.max(0, state.cursor - 8)
-  for (const n of state.notes.slice(from, state.cursor)) if (n.status === 'wrong') out[n.id] = SOLFEGE[n.pitch.step]
+  for (const item of state.items.slice(from, state.cursor + 1))
+    for (const n of item.notes) if (n.status === 'wrong') out[n.id] = SOLFEGE[n.pitch.step]
   return out
 })
 
@@ -87,7 +99,10 @@ function startGame() {
 function onAnswer(step: Step) {
   const r = game.answer(step)
   if (!r) return
-  if (r.ok) playPitch(r.note.pitch)
+  // accord sans faute : il sonne en entier à sa dernière note
+  const chordDone = r.done && r.item.notes.length > 1 && r.item.notes.every((n) => n.status === 'correct')
+  if (chordDone) playChord(r.item.notes.map((n) => n.pitch))
+  else if (r.ok) playPitch(r.note.pitch)
   buttons.value?.showResult(step, r.ok)
   const scoreAfter = state.score
   flyToGauge(r.note.id, r.ok, () => {
@@ -190,7 +205,7 @@ watch(() => recordKey(settings.value), startGame)
       <ScrollingStaff
         ref="staff"
         :clefs="staffClefs"
-        :notes="tapeNotes"
+        :items="tapeItems"
         :cursor="state.cursor"
         :running="state.phase === 'playing'"
         :reset-key="gameNo"

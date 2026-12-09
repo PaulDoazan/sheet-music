@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   ALLOWED,
+  DEFAULT_CHORDS,
   DEFAULT_SETTINGS,
   DURATION_STEPS,
   durationLabel,
@@ -30,6 +31,7 @@ describe('constantes', () => {
       ranges: { treble: { low: 'E4', high: 'F5' }, bass: { low: 'G2', high: 'A3' } },
       maxLeap: 2,
       duration: 60,
+      chords: { mode: 'off', minNotes: 3, maxNotes: 3, maxGap: 3, coherent: true },
     })
     expect(ALLOWED).toEqual({ treble: { low: 'D3', high: 'G6' }, bass: { low: 'F1', high: 'B4' } })
   })
@@ -69,6 +71,7 @@ describe('loadSettings / saveSettings', () => {
       ranges: { treble: { low: 'A3', high: 'C6' }, bass: { low: 'C2', high: 'E4' } },
       maxLeap: Infinity,
       duration: 180,
+      chords: { mode: 'mixed', minNotes: 2, maxNotes: 6, maxGap: Infinity, coherent: false },
     }
     saveSettings(s)
     expect(localStorage.getItem(KEY)).toContain('"free"')
@@ -87,10 +90,10 @@ describe('loadSettings / saveSettings', () => {
 describe('query', () => {
   it('settingsToQuery ne garde que les clés jouées', () => {
     expect(settingsToQuery({ ...DEFAULT_SETTINGS, clefMode: 'treble', maxLeap: 2 })).toEqual({
-      clef: 'treble', tl: 'E4', th: 'F5', leap: '2', dur: '60',
+      clef: 'treble', tl: 'E4', th: 'F5', leap: '2', dur: '60', ch: 'off',
     })
     expect(settingsToQuery({ ...both, maxLeap: Infinity })).toEqual({
-      clef: 'both', tl: 'E4', th: 'F5', bl: 'G2', bh: 'A3', leap: 'free', dur: '60',
+      clef: 'both', tl: 'E4', th: 'F5', bl: 'G2', bh: 'A3', leap: 'free', dur: '60', ch: 'off',
     })
   })
   it('settingsFromQuery', () => {
@@ -99,6 +102,7 @@ describe('query', () => {
       ranges: { treble: { low: 'A3', high: 'C6' }, bass: { low: 'G2', high: 'A3' } },
       maxLeap: Infinity,
       duration: 300,
+      chords: DEFAULT_CHORDS,
     })
   })
   it('ancienne URL ?clef=treble&level=3', () => {
@@ -156,5 +160,52 @@ describe('recordKey / summary', () => {
     expect(summary({ ...both, maxLeap: Infinity })).toBe('Sol Mi4–Fa5 · Fa Sol2–La3 · sauts libres · 1 min')
     expect(summary({ ...fb, clefMode: 'bass', duration: 30 })).toBe('Fa Sol2–La3 · sauts ≤ tierce · 30 s')
     expect(summary(both, true)).toBe('Sol Mi4–Fa5 · Fa Sol2–La3 · ≤ tierce · 1 min')
+  })
+})
+
+describe('accords', () => {
+  const chords = { mode: 'only', minNotes: 3, maxNotes: 5, maxGap: Infinity, coherent: false } as const
+  const withChords: ReadingSettings = { ...DEFAULT_SETTINGS, chords: { ...chords } }
+
+  it('réglages enregistrés avant les accords → accords désactivés', () => {
+    localStorage.setItem(KEY, '{"clefMode":"bass","maxLeap":3,"duration":90}')
+    expect(loadSettings().chords).toEqual(DEFAULT_CHORDS)
+  })
+  it('stockage tolérant : champ invalide → défaut, min > max → bornes échangées', () => {
+    localStorage.setItem(KEY, JSON.stringify({ chords: { mode: 'zzz', minNotes: 7, maxNotes: 4, maxGap: 99, coherent: 'oui' } }))
+    expect(loadSettings().chords).toEqual({ ...DEFAULT_CHORDS, minNotes: 4, maxNotes: 7 })
+    localStorage.setItem(KEY, JSON.stringify({ chords: { mode: 'mixed', minNotes: 1, maxNotes: 11 } }))
+    expect(loadSettings().chords).toEqual({ ...DEFAULT_CHORDS, mode: 'mixed' })
+  })
+  it('écart libre stocké en "free"', () => {
+    saveSettings(withChords)
+    expect(JSON.parse(localStorage.getItem(KEY)!).chords.maxGap).toBe('free')
+    expect(loadSettings()).toEqual(withChords)
+  })
+  it('URL : aller-retour, paramètres d\'accords seulement s\'ils sont actifs', () => {
+    const q = settingsToQuery(withChords)
+    expect(q).toMatchObject({ ch: 'only', cn: '3-5', cg: 'free', cc: '0' })
+    expect(settingsFromQuery(q, fb)).toEqual(withChords)
+    expect(settingsToQuery(fb)).not.toHaveProperty('cn')
+    expect(settingsFromQuery({ ch: 'off' }, withChords).chords).toEqual({ ...chords, mode: 'off' })
+  })
+  it('URL invalide → fallback', () => {
+    expect(settingsFromQuery({ ch: 'zzz', cn: '5-3', cg: '0', cc: 'x' }, withChords).chords).toEqual(chords)
+    expect(settingsFromQuery({ cn: '1-12' }, fb).chords).toEqual(DEFAULT_CHORDS)
+    expect(settingsFromQuery({ cn: '4-4', cg: '5', cc: '1' }, fb).chords).toEqual({
+      ...DEFAULT_CHORDS, minNotes: 4, maxNotes: 4, maxGap: 5, coherent: true,
+    })
+  })
+  it('recordKey : inchangée sans accords, propre aux réglages d\'accords sinon', () => {
+    expect(recordKey({ ...fb, chords: { ...chords, mode: 'off' } })).toBe('treble|E4-F5|2|60s')
+    expect(recordKey(withChords)).toBe('treble|E4-F5|2|60s|only:3-5:free:d')
+    expect(recordKey({ ...fb, chords: { ...DEFAULT_CHORDS, mode: 'mixed' } })).toBe('treble|E4-F5|2|60s|mixed:3-3:3:c')
+  })
+  it('summary', () => {
+    expect(summary(withChords)).toBe('Sol Mi4–Fa5 · accords libres de 3 à 5 notes · 1 min')
+    expect(summary(withChords, true)).toBe('Sol Mi4–Fa5 · accords 3–5 · 1 min')
+    const mixed: ReadingSettings = { ...fb, chords: { ...DEFAULT_CHORDS, mode: 'mixed' } }
+    expect(summary(mixed)).toBe('Sol Mi4–Fa5 · sauts ≤ tierce · + accords de 3 notes · 1 min')
+    expect(summary(mixed, true)).toBe('Sol Mi4–Fa5 · ≤ tierce · + accords 3 · 1 min')
   })
 })

@@ -44,10 +44,19 @@ export function preloadPiano(): Promise<Sampler | null> {
  * (obligatoire sur iOS). Ne fait rien si le son est coupé ou les échantillons pas encore prêts.
  */
 export function playPitch(pitch: Pitch, seconds = 1.2): void {
-  if (!soundOn.value) return
+  playChord([pitch], seconds)
+}
+
+/** Joue plusieurs notes ensemble (accord) ; mêmes conditions que `playPitch`. */
+export function playChord(pitches: Pitch[], seconds = 1.2): void {
+  if (!soundOn.value || !pitches.length) return
   if (Tone && Tone.getContext().state !== 'running') void Tone.start()
   void preloadPiano().then((s) => {
     if (!s || !Tone || !soundOn.value) return
-    s.triggerAttackRelease(Tone.Frequency(pitchToMidi(pitch), 'midi').toNote(), seconds)
+    const T = Tone
+    s.triggerAttackRelease(
+      pitches.map((p) => T.Frequency(pitchToMidi(p), 'midi').toNote()),
+      seconds,
+    )
   })
 }

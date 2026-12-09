@@ -1,7 +1,7 @@
 import { computed, reactive } from 'vue'
 import type { Clef, Pitch, Step } from '@/music/model'
-import { generateNotes, type ExerciseNote, type Rng } from './generator'
-import { DEFAULT_SETTINGS, type ReadingSettings } from './settings'
+import { generateItems, type ExerciseItem, type Rng } from './generator'
+import { copySettings, DEFAULT_SETTINGS, type ReadingSettings } from './settings'
 import { getBestScore, saveBestScore } from './bestScores'
 
 
@@ -12,18 +12,28 @@ export interface PageNote {
   pitch: Pitch
   status: NoteStatus
 }
+/** Une colonne du ruban : une note isolée ou un accord (notes de la plus grave à la plus aiguë). */
+export interface PageItem {
+  id: string
+  notes: PageNote[]
+}
 export type Phase = 'idle' | 'playing' | 'finished'
 
 export interface AnswerResult {
   ok: boolean
   note: PageNote
+  /** Colonne de la note répondue. */
+  item: PageItem
   index: number
+  /** La colonne est terminée (dernière note de l'accord, ou note isolée) : le curseur est passé à la suivante. */
+  done: boolean
 }
 
-/** Nombre de notes générées d'avance devant le curseur (ruban défilant). */
+/** Nombre de colonnes générées d'avance devant le curseur (ruban défilant). */
 export const LOOKAHEAD = 24
 
 let noteSeq = 0
+let itemSeq = 0
 
 /**
  * État d'une partie de lecture (state local, réactivité Vue — pas de lib de store).
@@ -31,11 +41,14 @@ let noteSeq = 0
  */
 export function createReadingGame() {
   const state = reactive({
-    settings: structuredClone(DEFAULT_SETTINGS) as ReadingSettings,
+    settings: copySettings(DEFAULT_SETTINGS),
     phase: 'idle' as Phase,
-    /** Ruban de notes : celles déjà jouées restent (couleur), de nouvelles sont ajoutées au fil de l'eau. */
-    notes: [] as PageNote[],
+    /** Ruban : les colonnes déjà jouées restent (couleur), de nouvelles sont ajoutées au fil de l'eau. */
+    items: [] as PageItem[],
+    /** Colonne courante. */
     cursor: 0,
+    /** Note courante dans la colonne (accord : de la plus grave à la plus aiguë). */
+    sub: 0,
     correct: 0,
     wrong: 0,
     score: 0,
@@ -47,10 +60,11 @@ export function createReadingGame() {
     bestBefore: 0,
     newRecord: false,
   })
-  let history: ExerciseNote[] = []
+  let history: ExerciseItem[] = []
   let rng: Rng = Math.random
 
-  const currentNote = computed<PageNote | undefined>(() => state.notes[state.cursor])
+  const currentItem = computed<PageItem | undefined>(() => state.items[state.cursor])
+  const currentNote = computed<PageNote | undefined>(() => currentItem.value?.notes[state.sub])
   const accuracy = computed(() => {
     const n = state.correct + state.wrong
     return n ? Math.round((100 * state.correct) / n) : 0
@@ -61,21 +75,24 @@ export function createReadingGame() {
   const durationMs = computed(() => state.settings.duration * 1000)
 
   function ensureAhead() {
-    const missing = LOOKAHEAD - (state.notes.length - state.cursor)
+    const missing = LOOKAHEAD - (state.items.length - state.cursor)
     if (missing <= 0) return
-    const fresh = generateNotes(
-      { settings: state.settings, count: missing, previous: history.slice(-4) },
-      rng,
-    )
+    const fresh = generateItems({ settings: state.settings, count: missing, previous: history.slice(-4) }, rng)
     history = [...history.slice(-4), ...fresh]
-    state.notes.push(...fresh.map((n) => ({ ...n, id: `n${++noteSeq}`, status: 'pending' as NoteStatus })))
+    state.items.push(
+      ...fresh.map((item) => ({
+        id: `i${++itemSeq}`,
+        notes: item.map((n) => ({ ...n, id: `n${++noteSeq}`, status: 'pending' as NoteStatus })),
+      })),
+    )
   }
 
   function setup(settings: ReadingSettings, random: Rng = Math.random) {
     Object.assign(state, {
       settings,
-      notes: [],
+      items: [],
       cursor: 0,
+      sub: 0,
       phase: 'idle',
       correct: 0,
       wrong: 0,
@@ -116,9 +133,11 @@ export function createReadingGame() {
     if (state.remainingMs === 0) finish(now)
   }
 
+  /** Répond à la note courante ; dans un accord, juste ou faux, on passe à la note au-dessus. */
   function answer(step: Step): AnswerResult | null {
     if (state.phase !== 'playing') return null
-    const note = state.notes[state.cursor]
+    const item = state.items[state.cursor]
+    const note = item?.notes[state.sub]
     if (!note) return null
     const ok = note.pitch.step === step
     note.status = ok ? 'correct' : 'wrong'
@@ -130,12 +149,16 @@ export function createReadingGame() {
       state.score = Math.max(0, state.score - 1)
     }
     const index = state.cursor
-    state.cursor++
-    ensureAhead()
-    return { ok, note, index }
+    const done = state.sub + 1 >= item.notes.length
+    if (done) {
+      state.cursor++
+      state.sub = 0
+      ensureAhead()
+    } else state.sub++
+    return { ok, note, item, index, done }
   }
 
-  return { state, currentNote, accuracy, target, durationMs, setup, start, tick, answer, finish }
+  return { state, currentItem, currentNote, accuracy, target, durationMs, setup, start, tick, answer, finish }
 }
 
 export type ReadingGame = ReturnType<typeof createReadingGame>
