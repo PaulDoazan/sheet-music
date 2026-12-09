@@ -20,6 +20,34 @@ export interface PitchRange {
   high: string
 }
 
+/** Accords : désactivés, mêlés aux notes isolées, ou seuls. */
+export type ChordMode = 'off' | 'mixed' | 'only'
+
+export const CHORD_MODES: { value: ChordMode; label: string }[] = [
+  { value: 'off', label: 'Notes seules' },
+  { value: 'mixed', label: 'Accords + notes' },
+  { value: 'only', label: 'Accords seuls' },
+]
+
+function isChordMode(v: unknown): v is ChordMode {
+  return v === 'off' || v === 'mixed' || v === 'only'
+}
+
+/** Nombre de notes d'un accord : de 2 à 10 (deux mains). */
+export const CHORD_SIZE_MIN = 2
+export const CHORD_SIZE_MAX = 10
+
+export interface ChordSettings {
+  mode: ChordMode
+  /** Nombre de notes par accord, bornes comprises (min ≤ max). */
+  minNotes: number
+  maxNotes: number
+  /** Écart maximum entre deux notes voisines de l'accord, en degrés (1 = seconde) ; Infinity = libre. */
+  maxGap: number
+  /** Accords cohérents (notes d'un accord parfait ou de septième) ; sinon notes quelconques, dissonances comprises. */
+  coherent: boolean
+}
+
 export interface ReadingSettings {
   clefMode: ClefMode
   ranges: Record<Clef, PitchRange>
@@ -27,13 +55,22 @@ export interface ReadingSettings {
   maxLeap: number
   /** Durée d'une partie, en secondes ; Infinity = sans limite (pas de record). */
   duration: number
+  chords: ChordSettings
 }
+
+export const DEFAULT_CHORDS: ChordSettings = { mode: 'off', minNotes: 3, maxNotes: 3, maxGap: 3, coherent: true }
 
 export const DEFAULT_SETTINGS: ReadingSettings = {
   clefMode: 'treble',
   ranges: { treble: { low: 'E4', high: 'F5' }, bass: { low: 'G2', high: 'A3' } },
   maxLeap: 2,
   duration: 60,
+  chords: { ...DEFAULT_CHORDS },
+}
+
+/** Copie profonde (les réglages sont modifiés en place par les écrans). */
+export function copySettings(s: ReadingSettings): ReadingSettings {
+  return { ...s, ranges: { treble: { ...s.ranges.treble }, bass: { ...s.ranges.bass } }, chords: { ...s.chords } }
 }
 
 function fmt(p: Pitch): string {
@@ -97,6 +134,31 @@ function isLeap(v: unknown): v is number {
   return typeof v === 'number' && LEAP_OPTIONS.some((o) => o.value === v)
 }
 
+function isChordSize(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= CHORD_SIZE_MIN && v <= CHORD_SIZE_MAX
+}
+
+/** Taille d'accord : « 3 notes », « 3 à 5 notes ». */
+export function chordSizeLabel(c: ChordSettings): string {
+  return c.minNotes === c.maxNotes ? `${c.minNotes} notes` : `${c.minNotes} à ${c.maxNotes} notes`
+}
+
+/** Réglages d'accords tolérants : champ absent ou invalide → défaut ; min > max → bornes échangées. */
+function parseChords(raw: unknown): ChordSettings {
+  const c = { ...DEFAULT_CHORDS }
+  if (!raw || typeof raw !== 'object') return c
+  const o = raw as Record<string, unknown>
+  if (isChordMode(o.mode)) c.mode = o.mode
+  const min = isChordSize(o.minNotes) ? o.minNotes : c.minNotes
+  const max = isChordSize(o.maxNotes) ? o.maxNotes : Math.max(min, c.maxNotes)
+  c.minNotes = Math.min(min, max)
+  c.maxNotes = Math.max(min, max)
+  const gap = o.maxGap === 'free' ? Infinity : o.maxGap
+  if (isLeap(gap)) c.maxGap = gap
+  if (typeof o.coherent === 'boolean') c.coherent = o.coherent
+  return c
+}
+
 export function playedClefs(mode: ClefMode): Clef[] {
   return mode === 'both' ? ['treble', 'bass'] : [mode]
 }
@@ -127,12 +189,7 @@ export function isValidRange(clef: Clef, r: PitchRange): boolean {
 const STORAGE_KEY = 'sheet-music:last-settings'
 
 function cloneDefaults(): ReadingSettings {
-  return {
-    clefMode: DEFAULT_SETTINGS.clefMode,
-    ranges: { treble: { ...DEFAULT_SETTINGS.ranges.treble }, bass: { ...DEFAULT_SETTINGS.ranges.bass } },
-    maxLeap: DEFAULT_SETTINGS.maxLeap,
-    duration: DEFAULT_SETTINGS.duration,
-  }
+  return copySettings(DEFAULT_SETTINGS)
 }
 
 function validRange(clef: Clef, v: unknown, fallback: PitchRange): PitchRange {
@@ -160,6 +217,7 @@ export function parseSettings(raw: unknown): ReadingSettings {
   if (isLeap(leap)) s.maxLeap = leap
   const dur = o.duration === 'free' ? Infinity : o.duration
   if (isDuration(dur)) s.duration = dur
+  s.chords = parseChords(o.chords)
   return s
 }
 
@@ -175,7 +233,12 @@ export function loadSettings(): ReadingSettings {
 /** Forme stockable : JSON ne sait pas stocker Infinity, on écrit 'free'. */
 export function serializeSettings(s: ReadingSettings): Record<string, unknown> {
   const free = (v: number) => (v === Infinity ? 'free' : v)
-  return { ...s, maxLeap: free(s.maxLeap), duration: free(s.duration) }
+  return {
+    ...s,
+    maxLeap: free(s.maxLeap),
+    duration: free(s.duration),
+    chords: { ...s.chords, maxGap: free(s.chords.maxGap) },
+  }
 }
 
 export function saveSettings(s: ReadingSettings): void {
@@ -200,6 +263,12 @@ export function settingsToQuery(s: ReadingSettings): Record<string, string> {
   }
   q.leap = s.maxLeap === Infinity ? 'free' : String(s.maxLeap)
   q.dur = s.duration === Infinity ? 'free' : String(s.duration)
+  q.ch = s.chords.mode
+  if (s.chords.mode !== 'off') {
+    q.cn = `${s.chords.minNotes}-${s.chords.maxNotes}`
+    q.cg = s.chords.maxGap === Infinity ? 'free' : String(s.chords.maxGap)
+    q.cc = s.chords.coherent ? '1' : '0'
+  }
   return q
 }
 
@@ -227,7 +296,24 @@ export function settingsFromQuery(q: LocationQuery, fallback: ReadingSettings): 
     ranges: { treble: range('treble', 'tl', 'th'), bass: range('bass', 'bl', 'bh') },
     maxLeap: isLeap(leap) ? leap : fallback.maxLeap,
     duration: isDuration(dur) ? dur : fallback.duration,
+    chords: chordsFromQuery(q, fallback.chords),
   }
+}
+
+function chordsFromQuery(q: LocationQuery, fallback: ChordSettings): ChordSettings {
+  const mode = first(q.ch)
+  const c: ChordSettings = { ...fallback, mode: isChordMode(mode) ? mode : fallback.mode }
+  const size = /^(\d+)-(\d+)$/.exec(first(q.cn) ?? '')
+  if (size) {
+    const [min, max] = [Number(size[1]), Number(size[2])]
+    if (isChordSize(min) && isChordSize(max) && min <= max) Object.assign(c, { minNotes: min, maxNotes: max })
+  }
+  const gapRaw = first(q.cg)
+  const gap = gapRaw === 'free' ? Infinity : gapRaw === undefined ? NaN : Number(gapRaw)
+  if (isLeap(gap)) c.maxGap = gap
+  const coherent = first(q.cc)
+  if (coherent === '1' || coherent === '0') c.coherent = coherent === '1'
+  return c
 }
 
 /**
@@ -238,6 +324,12 @@ export function recordKey(s: ReadingSettings): string {
   const parts = playedClefs(s.clefMode).map((c) => `${s.ranges[c].low}-${s.ranges[c].high}`)
   const key = [s.clefMode, ...parts, s.maxLeap === Infinity ? 'free' : String(s.maxLeap)]
   if (s.duration !== 120) key.push(`${s.duration}s`)
+  // Sans accords : clé inchangée, les records d'avant les accords restent valables
+  const c = s.chords
+  if (c.mode !== 'off') {
+    const gap = c.maxGap === Infinity ? 'free' : String(c.maxGap)
+    key.push(`${c.mode}:${c.minNotes}-${c.maxNotes}:${gap}:${c.coherent ? 'c' : 'd'}`)
+  }
   return key.join('|')
 }
 
@@ -246,13 +338,25 @@ function solfege(p: string): string {
   return `${SOLFEGE[step]}${octave}`
 }
 
+/** « accords de 3 notes », « + accords libres de 3 à 5 notes » ; `short` : « accords 3 », « + accords 3–5 ». */
+function chordSummary(c: ChordSettings, short: boolean): string {
+  const plus = c.mode === 'mixed' ? '+ ' : ''
+  if (short) return `${plus}accords ${c.minNotes === c.maxNotes ? c.minNotes : `${c.minNotes}–${c.maxNotes}`}`
+  return `${plus}accords ${c.coherent ? '' : 'libres '}de ${chordSizeLabel(c)}`
+}
+
 /** Résumé lisible ; `short` abrège le saut pour tenir dans un en-tête. */
 export function summary(s: ReadingSettings, short = false): string {
   const parts = playedClefs(s.clefMode).map(
     (c) => `${c === 'treble' ? 'Sol' : 'Fa'} ${solfege(s.ranges[c].low)}–${solfege(s.ranges[c].high)}`,
   )
-  if (s.maxLeap === Infinity) parts.push(short ? 'libres' : 'sauts libres')
-  else parts.push(`${short ? '' : 'sauts '}≤ ${LEAP_NAMES[s.maxLeap - 1]}`)
+  // accords seuls : le saut entre notes isolées ne sert pas
+  if (s.chords.mode === 'only') parts.push(chordSummary(s.chords, short))
+  else {
+    if (s.maxLeap === Infinity) parts.push(short ? 'libres' : 'sauts libres')
+    else parts.push(`${short ? '' : 'sauts '}≤ ${LEAP_NAMES[s.maxLeap - 1]}`)
+    if (s.chords.mode === 'mixed') parts.push(chordSummary(s.chords, short))
+  }
   parts.push(durationLabel(s.duration))
   return parts.join(' · ')
 }

@@ -1,5 +1,7 @@
 /** Profils de réglages de lecture : plusieurs jeux de réglages nommés, un actif. */
-import { loadSettings, parseSettings, serializeSettings, type ReadingSettings } from './settings'
+import { copySettings, loadSettings, parseSettings, serializeSettings, type ReadingSettings } from './settings'
+
+export { copySettings }
 
 export interface Profile {
   id: string
@@ -18,10 +20,6 @@ export const MAX_PROFILES = 12
 
 function newId(): string {
   return `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
-}
-
-export function copySettings(s: ReadingSettings): ReadingSettings {
-  return { ...s, ranges: { treble: { ...s.ranges.treble }, bass: { ...s.ranges.bass } } }
 }
 
 /** « Profil N » avec le plus petit N libre. */

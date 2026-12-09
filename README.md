@@ -4,7 +4,7 @@ Apprendre à lire la musique, puis écrire, écouter et exporter des partitions.
 
 **Accueil** : deux entrées, Lecture et Écriture, plus un ⚙ Réglages pour exporter / importer toutes ses données (réglages, records, partitions).
 
-**Brique 1 — Lecture de notes** : clé de Sol, de Fa ou les deux ; on règle la tessiture (étendue des notes jouées) et le saut maximal entre deux notes, puis 2 minutes pour nommer un maximum de notes (+1 juste, −1 fausse, score jamais négatif). Un record est gardé par combinaison de réglages. Pensé d'abord pour mobile en paysage.
+**Brique 1 — Lecture de notes** : clé de Sol, de Fa ou les deux ; on règle la tessiture (étendue des notes jouées) et le saut maximal entre deux notes, puis on nomme un maximum de notes dans le temps choisi (+1 juste, −1 fausse, score jamais négatif). **Mode accord** : des accords (2 à 10 notes, sur une portée ou à cheval sur les deux), seuls ou mêlés aux notes isolées, à nommer de la plus grave à la plus aiguë (une note ratée, on passe à celle du dessus) ; on règle le nombre de notes, l'écart maximal entre deux notes voisines et le type (accords cohérents — parfaits ou de septième — ou libres, dissonances comprises). Un record est gardé par combinaison de réglages. Pensé d'abord pour mobile en paysage.
 
 **Brique 2 — Écriture** : partitions à 1–5 portées (chœur SATB, SSATB, mélodie, piano), présentées en lignes de 4 mesures (＋ pour en ajouter en haut, entre deux lignes ou en bas ; barres de mesure déplaçables au doigt). On pose la mélodie en touchant la portée (aperçu à gauche du doigt, glisser pour ajuster), puis on donne le rythme aux points (ronde → double croche, enchaînement automatique). Rien n'est corrigé automatiquement : « Vérifier le rythme » signale en rouge les mesures incomplètes ou trop pleines. Armure jusqu'à 4 ♯/♭, dièses/bémols/bécarres, sélection multiple, annuler/rétablir ; écoute à tempo réglable avec muet/solo par voix ; export MIDI. Sauvegarde automatique dans le navigateur.
 
@@ -41,7 +41,7 @@ src/features/reading   jeu de lecture : niveaux, générateur, état de partie, 
 src/features/editor    éditeur : logique de saisie, modèles, stockage (scoresApi + vue-query), écrans
 ```
 
-Design : [lecture](docs/superpowers/specs/2026-11-19-lecture-notes-mvp-design.md) · [écriture](docs/superpowers/specs/2026-11-19-editeur-partition-design.md) · [écriture v2](docs/superpowers/specs/2026-11-20-editeur-points-design.md)
+Design : [lecture](docs/superpowers/specs/2026-11-19-lecture-notes-mvp-design.md) · [accords](docs/superpowers/specs/2026-12-09-lecture-accords-design.md) · [écriture](docs/superpowers/specs/2026-11-19-editeur-partition-design.md) · [écriture v2](docs/superpowers/specs/2026-11-20-editeur-points-design.md)
 
 ## Déploiement
 

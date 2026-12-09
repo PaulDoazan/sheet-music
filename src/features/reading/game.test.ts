@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { LOOKAHEAD, createReadingGame } from './game'
 import { seededRng } from './generator'
 import { STEPS, type Step } from '@/music/model'
-import { DEFAULT_SETTINGS, type ClefMode, type ReadingSettings } from './settings'
+import { DEFAULT_CHORDS, DEFAULT_SETTINGS, type ClefMode, type ReadingSettings } from './settings'
 
 function settingsFor(clefMode: ClefMode, maxLeap = 2): ReadingSettings {
   return { ...DEFAULT_SETTINGS, clefMode, maxLeap }
@@ -24,7 +24,7 @@ describe('createReadingGame', () => {
     expect(r1.ok).toBe(false)
     expect(g.state.score).toBe(0)
     expect(g.state.wrong).toBe(1)
-    expect(g.state.notes[0].status).toBe('wrong')
+    expect(g.state.items[0].notes[0].status).toBe('wrong')
     expect(g.state.cursor).toBe(1)
     g.answer(g.currentNote.value!.pitch.step)
     g.answer(g.currentNote.value!.pitch.step)
@@ -38,14 +38,14 @@ describe('createReadingGame', () => {
     const g = createReadingGame()
     g.setup(settingsFor('both', 5), seededRng(2))
     g.start(0)
-    expect(g.state.notes).toHaveLength(LOOKAHEAD)
-    const firstIds = g.state.notes.map((n) => n.id)
+    expect(g.state.items).toHaveLength(LOOKAHEAD)
+    const firstIds = g.state.items.map((n) => n.id)
     for (let i = 0; i < 50; i++) g.answer(g.currentNote.value!.pitch.step)
     expect(g.state.cursor).toBe(50)
-    expect(g.state.notes.length - g.state.cursor).toBe(LOOKAHEAD)
-    expect(g.state.notes.slice(0, LOOKAHEAD).map((n) => n.id)).toEqual(firstIds)
-    expect(g.state.notes.slice(0, 50).every((n) => n.status === 'correct')).toBe(true)
-    expect(new Set(g.state.notes.map((n) => n.id)).size).toBe(g.state.notes.length)
+    expect(g.state.items.length - g.state.cursor).toBe(LOOKAHEAD)
+    expect(g.state.items.slice(0, LOOKAHEAD).map((n) => n.id)).toEqual(firstIds)
+    expect(g.state.items.slice(0, 50).every((i) => i.notes.every((n) => n.status === 'correct'))).toBe(true)
+    expect(new Set(g.state.items.map((n) => n.id)).size).toBe(g.state.items.length)
   })
 
   it('sans limite : ne finit pas seul, Terminer calcule le temps joué, pas de record', () => {
@@ -91,6 +91,50 @@ describe('createReadingGame', () => {
     expect(g.state.bestBefore).toBe(1)
     // record propre à la durée
     g.setup({ ...settingsFor('bass', 4), duration: 60 }, seededRng(4))
+    expect(g.state.bestBefore).toBe(0)
+  })
+
+  it('accord : de la plus grave à la plus aiguë, une note ratée passe à celle du dessus', () => {
+    const g = createReadingGame()
+    const chords = { ...DEFAULT_CHORDS, mode: 'only' as const, minNotes: 3, maxNotes: 3, maxGap: 4 }
+    g.setup({ ...settingsFor('treble'), ranges: { ...DEFAULT_SETTINGS.ranges, treble: { low: 'C4', high: 'A5' } }, chords }, seededRng(6))
+    g.start(0)
+    const chord = g.state.items[0]
+    expect(chord.notes).toHaveLength(3)
+    // grave → aiguë
+    expect(chord.notes.map((n) => n.pitch.octave * 7 + STEPS.indexOf(n.pitch.step))).toEqual(
+      [...chord.notes.map((n) => n.pitch.octave * 7 + STEPS.indexOf(n.pitch.step))].sort((a, b) => a - b),
+    )
+    expect(g.currentNote.value!.id).toBe(chord.notes[0].id)
+
+    const r1 = g.answer(chord.notes[0].pitch.step)!
+    expect(r1).toMatchObject({ ok: true, done: false, index: 0 })
+    expect(g.state.sub).toBe(1)
+    const r2 = g.answer(wrongStep(chord.notes[1].pitch.step))!
+    expect(r2).toMatchObject({ ok: false, done: false })
+    expect(g.currentNote.value!.id).toBe(chord.notes[2].id)
+    const r3 = g.answer(chord.notes[2].pitch.step)!
+    expect(r3).toMatchObject({ ok: true, done: true, index: 0 })
+    expect(r3.item.id).toBe(chord.id)
+    expect(chord.notes.map((n) => n.status)).toEqual(['correct', 'wrong', 'correct'])
+    expect(g.state.cursor).toBe(1)
+    expect(g.state.sub).toBe(0)
+    expect(g.state.score).toBe(1)
+    expect([g.state.correct, g.state.wrong]).toEqual([2, 1])
+    expect(g.state.items.length - g.state.cursor).toBe(LOOKAHEAD)
+  })
+
+  it('records propres aux réglages d\'accords', () => {
+    const g = createReadingGame()
+    const chords = { ...DEFAULT_CHORDS, mode: 'mixed' as const }
+    g.setup({ ...settingsFor('treble'), chords }, seededRng(3))
+    g.start(0)
+    g.answer(g.currentNote.value!.pitch.step)
+    g.finish(1000)
+    expect(g.state.newRecord).toBe(true)
+    g.setup({ ...settingsFor('treble'), chords }, seededRng(3))
+    expect(g.state.bestBefore).toBe(1)
+    g.setup(settingsFor('treble'), seededRng(3))
     expect(g.state.bestBefore).toBe(0)
   })
 })
