@@ -50,7 +50,7 @@ const extents = [{ above: 1, below: 1 }]
       <router-link :to="{ name: 'read' }" class="choice card">
         <div class="mini" aria-hidden="true"><StaffView :score="readScore" :extents="extents" :max-scale="1" /></div>
         <h2><v-icon :icon="mdiMusicNote" size="24" /> Lecture</h2>
-        <p>Lis les notes</p>
+        <p>Lis les notes et les rythmes</p>
       </router-link>
       <router-link :to="{ name: 'scores' }" class="choice card">
         <div class="mini" aria-hidden="true"><StaffView :score="writeScore" :extents="extents" :max-scale="1" /></div>

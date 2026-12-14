@@ -11,6 +11,7 @@ import {
   serializeProfiles,
   updateActiveSettings,
 } from '@/features/reading/profiles'
+import { loadRhythmSettings, parseRhythmSettings, saveRhythmSettings } from '@/features/rhythm/settings'
 import type { Score } from '@/music/model'
 
 const THEME_KEY = 'sheet-music:theme'
@@ -24,6 +25,8 @@ export interface ExportFile {
   settings: unknown
   /** Profils de réglages de lecture (absent des fichiers plus anciens). */
   profiles?: unknown
+  /** Réglages de lecture rythmique (absent des fichiers plus anciens). */
+  rhythm?: unknown
   theme?: string
 }
 
@@ -50,6 +53,7 @@ export async function buildExport(): Promise<ExportFile> {
     records: readRecords(),
     settings: serializeSettings(s),
     profiles: serializeProfiles(loadProfiles()),
+    rhythm: loadRhythmSettings(),
   }
   const theme = readTheme()
   if (theme) file.theme = theme
@@ -97,6 +101,7 @@ export function parseImport(text: string): { ok: true; file: ExportFile } | { ok
       records,
       settings: raw.settings ?? null,
       profiles: raw.profiles ?? undefined,
+      rhythm: isObject(raw.rhythm) ? raw.rhythm : undefined,
       theme: raw.theme === 'light' || raw.theme === 'dark' ? raw.theme : undefined,
     },
   }
@@ -131,6 +136,7 @@ export async function applyImport(f: ExportFile): Promise<void> {
     saveSettings(settings)
     saveProfiles(updateActiveSettings(loadProfiles(), settings))
   }
+  if (isObject(f.rhythm)) saveRhythmSettings(parseRhythmSettings(f.rhythm))
   if (f.theme) {
     try {
       localStorage.setItem(THEME_KEY, f.theme)

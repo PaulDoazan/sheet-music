@@ -138,8 +138,8 @@ function play() {
 <template>
   <div class="menu">
     <header class="topbar">
-      <router-link :to="{ name: 'home' }" class="brand" aria-label="Accueil">
-        <v-icon :icon="mdiArrowLeft" size="20" /><BrandMark /><span>Lecture</span>
+      <router-link :to="{ name: 'read' }" class="brand" aria-label="Retour à Lecture">
+        <v-icon :icon="mdiArrowLeft" size="20" /><BrandMark /><span>Mélodie</span>
       </router-link>
       <div class="topbar-actions">
         <SoundToggle /><FullscreenToggle /><ThemeToggle />
