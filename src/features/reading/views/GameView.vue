@@ -163,7 +163,7 @@ watch(
 )
 
 function quit() {
-  router.push({ name: 'read', query: settingsToQuery(settings.value) })
+  router.push({ name: 'melody', query: settingsToQuery(settings.value) })
 }
 
 onMounted(startGame)

@@ -4,6 +4,7 @@ import { scoresApi } from '@/features/editor/scoresApi'
 import { readRecords, writeRecords } from '@/features/reading/bestScores'
 import { DEFAULT_SETTINGS, loadSettings, saveSettings } from '@/features/reading/settings'
 import { activeProfile, addProfile, loadProfiles, renameProfile, saveProfiles } from '@/features/reading/profiles'
+import { DEFAULT_RHYTHM_SETTINGS, loadRhythmSettings, saveRhythmSettings } from '@/features/rhythm/settings'
 import { applyImport, buildExport, exportFileName, importSummary, parseImport, type ExportFile } from './dataTransfer'
 
 function file(over: Partial<ExportFile> = {}): ExportFile {
@@ -34,6 +35,17 @@ describe('dataTransfer', () => {
     expect((await scoresApi.get(b.id)).title).toBe('Air')
     expect(readRecords()).toEqual({ k: 10 })
     expect(loadSettings()).toEqual(settings)
+  })
+
+  it('aller-retour : réglages de rythme', async () => {
+    const rhythm = { ...DEFAULT_RHYTHM_SETTINGS, measures: 4, beats: 3, values: ['hd' as const, 'q' as const] }
+    saveRhythmSettings(rhythm)
+    const text = JSON.stringify(await buildExport())
+    localStorage.clear()
+    const r = parseImport(text)
+    if (!r.ok) throw new Error(r.error)
+    await applyImport(r.file)
+    expect(loadRhythmSettings()).toEqual(rhythm)
   })
 
   it('profils : aller-retour, fusion par nom et profil actif', async () => {

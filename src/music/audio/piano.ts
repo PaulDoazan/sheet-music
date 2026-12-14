@@ -60,3 +60,45 @@ export function playChord(pitches: Pitch[], seconds = 1.2): void {
     )
   })
 }
+
+/** Nom de note Tone (« C5 », « F#3 »). */
+function toneName(p: Pitch): string {
+  return `${p.step}${p.alter === 1 ? '#' : p.alter === -1 ? 'b' : ''}${p.octave}`
+}
+
+/** Extinction courte au relâchement d'une note tenue : les silences restent audibles. */
+const HOLD_RELEASE = 0.12
+
+/**
+ * Note tenue (bouton enfoncé) : sonne jusqu'à l'appel de la fonction renvoyée. Mêmes conditions que `playPitch`.
+ */
+export function holdPitch(pitch: Pitch): () => void {
+  if (!soundOn.value) return () => {}
+  if (Tone && Tone.getContext().state !== 'running') void Tone.start()
+  const name = toneName(pitch)
+  let released = false
+  let sampler: Sampler | null = null
+  void preloadPiano().then((s) => {
+    if (!s || released || !soundOn.value) return
+    sampler = s
+    // la durée d'extinction d'une note est fixée à son attaque
+    const prev = s.release
+    s.release = HOLD_RELEASE
+    s.triggerAttack(name)
+    s.release = prev
+  })
+  return () => {
+    released = true
+    sampler?.triggerRelease(name)
+  }
+}
+
+/** Accès direct au piano pour une lecture programmée (relecture d'un rythme) ; null si le son est indisponible. */
+export async function pianoForScheduling(): Promise<{ Tone: ToneNS; sampler: Sampler; name: (p: Pitch) => string } | null> {
+  const s = await preloadPiano()
+  if (!s || !Tone) return null
+  // hors d'un geste, le contexte audio peut rester suspendu : on n'attend pas indéfiniment (lecture muette)
+  if (Tone.getContext().state !== 'running') await Promise.race([Tone.start(), new Promise((r) => setTimeout(r, 300))])
+  if (Tone.getContext().state !== 'running') return null
+  return { Tone, sampler: s, name: toneName }
+}
